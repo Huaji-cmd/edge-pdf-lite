@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#212730"/>
+      <stop offset="0.55" stop-color="#13161c"/>
+      <stop offset="1" stop-color="#0a0c10"/>
+    </linearGradient>
+    <radialGradient id="bgglow" cx="0.3" cy="0.12" r="0.82">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0.05" y1="0" x2="0.25" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.58" stop-color="#f8f8f5"/>
+      <stop offset="1" stop-color="#e8e8e3"/>
+    </linearGradient>
+    <linearGradient id="marker" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#DFF74C"/>
+      <stop offset="0.55" stop-color="#E8F74E"/>
+      <stop offset="1" stop-color="#F3E846"/>
+    </linearGradient>
+    <filter id="brush" x="-20%" y="-70%" width="140%" height="240%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.075" numOctaves="2" seed="5" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="bleed" x="-40%" y="-90%" width="180%" height="280%">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <filter id="pageShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000000" flood-opacity="0.62"/>
+    </filter>
+    <clipPath id="pageClip">
+      <rect x="326" y="260" width="372" height="492" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1024" height="1024" rx="226" fill="url(#bg)"/>
+  <rect width="1024" height="1024" rx="226" fill="url(#bgglow)"/>
+
+  <g transform="translate(512 500) scale(1.1) translate(-512 -500)">
+  <g transform="rotate(-5 512 500)">
+    <rect x="326" y="260" width="372" height="492" rx="24" fill="url(#paper)" filter="url(#pageShadow)"/>
+    <rect x="326" y="260" width="372" height="492" rx="24" fill="none"
+          stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.5"/>
+
+    <g clip-path="url(#pageClip)">
+      <rect x="364" y="306" width="228" height="20" rx="10" fill="#D2D2C8"/>
+      <g fill="#E1E1DA">
+        <rect x="364" y="366" width="296" height="17" rx="8.5"/>
+        <rect x="364" y="406" width="268" height="17" rx="8.5"/>
+        <rect x="364" y="446" width="290" height="17" rx="8.5"/>
+        <rect x="364" y="486" width="250" height="17" rx="8.5"/>
+        <rect x="364" y="526" width="292" height="17" rx="8.5"/>
+        <rect x="364" y="566" width="266" height="17" rx="8.5"/>
+        <rect x="364" y="606" width="280" height="17" rx="8.5"/>
+        <rect x="364" y="646" width="212" height="17" rx="8.5"/>
+        <rect x="364" y="686" width="240" height="17" rx="8.5"/>
+      </g>
+      <g filter="url(#brush)">
+        <path d="M 348 504 L 664 505 Q 671 474 664 443 L 348 444 Q 341 474 348 504 Z"
+              fill="url(#marker)" opacity="0.97"/>
+      </g>
+
+      <!-- 被压住的两行字：位置与下方灰条对齐，叠在高亮之上 -->
+      <g fill="#75756A" opacity="0.38">
+        <rect x="364" y="446" width="290" height="16" rx="8"/>
+        <rect x="364" y="486" width="250" height="16" rx="8"/>
+      </g>
+    </g>
+  </g>
+  </g>
+</svg>

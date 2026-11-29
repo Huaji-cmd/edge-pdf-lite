@@ -44,6 +44,17 @@ my-test-books/
 Thumbs.db
 *.local
 
+# ------------------------------------------------------------------ 图标草稿
+# icon-drafts/ 只留**矢量源**和 **1024 母版**（build-icons.py / render.py 的输入）。
+# 其余尺寸、多尺寸对照图都是现场生成的，别入库。
+icon-drafts/*-[0-9][0-9][0-9].png
+icon-drafts/*-sheet.png
+icon-drafts/_discarded/
+
+# 宣传物料草稿（画布 + 生成的视频片段，几 MB，随时可重新生成）
+edge-pdf-lite-promo.miora
+edge-pdf-lite-promo_assets/
+
 # ------------------------------------------------------------------ 🔴 隐私 / 凭据
 #
 # 这个仓库要公开，下面这些**提交上去就等于泄露**。

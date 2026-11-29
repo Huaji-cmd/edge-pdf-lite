@@ -8,9 +8,17 @@
  * 做法：内部按 2× 超采样绘制再降采样 —— 圆角和斜边不会有硬锯齿。
  * `maskable` 版本整体缩到 80%，因为系统可能按圆形/圆角矩形裁切。
  *
+ * ⚠️ 现在这三张图是**提交进仓库的成品**，由 `icon-drafts/` 里的矢量图标导出，
+ * 效果比这里的几何兜底版好（有纸面文字、笔触毛边）。所以默认**只在文件缺失时**
+ * 才用本脚本兜底，不覆盖已有成品 —— 否则每次 `npm run build` 都会把新图标
+ * 悄悄换回旧的几何版。
+ *   缺文件 → 生成兜底版；想强制用兜底版 → `node scripts/make-icons.mjs --force`
+ * 换图标请改 `icon-drafts/icon-A-dark.svg` 后按 README 的方式重出三张 PNG。
+ *
  *   npm run icons
  */
 import { deflateSync, crc32 } from 'node:zlib'
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -213,10 +221,17 @@ const TARGETS = [
 
 await mkdir(OUT_DIR, { recursive: true })
 
+const FORCE = process.argv.includes('--force')
+
 for (const t of TARGETS) {
+  const out = join(OUT_DIR, t.name)
+  if (!FORCE && existsSync(out)) {
+    console.log(`跳过 public/icons/${t.name}：已存在（--force 才覆盖）`)
+    continue
+  }
   const cv = drawIcon(t.size, { maskable: !!t.maskable })
   const { w, h, buf } = cv.downscale(SS)
   const png = encodePng(w, h, buf)
-  await writeFile(join(OUT_DIR, t.name), png)
+  await writeFile(out, png)
   console.log(`已生成 public/icons/${t.name}  (${(png.length / 1024).toFixed(1)} KB)`)
 }
