@@ -18,7 +18,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, rm, stat, writeFile, appendFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -969,6 +969,171 @@ if (existsSync(bakPath)) {
     (await countAnnots(bakPath)) === annotsBefore2,
     `${await countAnnots(bakPath)} vs ${annotsBefore2}`,
   )
+}
+
+// ---------------------------------------------------------------- 6c-2 / 6c-3
+/*
+ * 这两段对应的都是用户那次真实事故（2026-11-23）：
+ * "做了 28 个批注，保存时报错：原文件在保存前被改动过。" —— 而且重开就全丢。
+ *
+ * 同一个根因有两个入口：
+ *   ① 覆盖保存成功后基线没更新 → **同一窗口第二次保存**必然被拒
+ *   ② 文件在打开后被同步盘/别的程序换掉 → 第一次保存就被拒
+ * 前者靠"保存成功后 replaceBaseline"，后者靠"重读最新字节 + 重建 + 重写一次"。
+ * 两条都必须**真机**验：浏览器版根本没有 write_pdf_tail，测不到。
+ */
+
+/** 在页面 1 的某个纵向位置画一笔（yRatio 是相对页高的比例）；返回画前/画后的未保存条数 */
+const drawStroke = async (yRatio) => {
+  /*
+   * ⚠️ 手写按钮是 **toggle**（`pickTool` 里 `props.tool === t ? 'none' : t`）。
+   *    无脑点一下会把已经激活的笔**关掉**，后面的鼠标拖拽就成了框选 ——
+   *    笔一笔都画不上，最后红在"批注数不对"上，看着像保存坏了。
+   *    所以先读当前工具，不是 ink 才点。
+   */
+  const tool = await evaluate(
+    `(() => { try { return (window.__eplViewer.snapshot()||{}).tool || '' } catch (e) { return '' } })()`,
+  )
+  if (tool !== 'ink') {
+    await evaluate(clickByTidExpr('手写'))
+    await sleep(250)
+  }
+  const badge = async () =>
+    Number(
+      await evaluate(
+        `Number(document.querySelector('[data-tid="annot-count"]')?.textContent ?? 0)`,
+      ),
+    )
+  const before = await badge()
+  const box = JSON.parse(
+    await evaluate(`
+      (() => {
+        const s = document.querySelector('.page-slot[data-page="1"]');
+        const r = s.getBoundingClientRect();
+        return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height });
+      })()
+    `),
+  )
+  const mouseAt = (type, x, y, buttons) =>
+    send('Input.dispatchMouseEvent', {
+      type,
+      x: Math.round(x),
+      y: Math.round(y),
+      button: 'left',
+      buttons,
+      clickCount: 1,
+    })
+  const cx = box.x + box.w / 2
+  /*
+   * ⚠️ 落点必须限制在**视口可见的那一段**页面里。
+   *    页面 1 很高（缩放后动辄上千 px），按 `box.h * yRatio` 直接算会落到窗口外面，
+   *    CDP 的鼠标事件打过去等于打在空气里 —— 批注根本没画上，但测试"看起来"跑了，
+   *    最后红在"批注数不对"那条上，查半天才发现是夹具的问题。
+   */
+  const vh = await evaluate('window.innerHeight').then(Number)
+  const top = Math.max(box.y, 0) + 60
+  const bottom = Math.min(box.y + box.h, vh) - 60
+  const cy = top + Math.max(0, bottom - top) * yRatio
+  await mouseAt('mousePressed', cx - 55, cy, 1)
+  for (let i = 1; i <= 8; i++) {
+    await mouseAt('mouseMoved', cx - 55 + i * 13, cy + Math.sin(i) * 10, 1)
+    await sleep(12)
+  }
+  await mouseAt('mouseReleased', cx + 49, cy, 0)
+  await sleep(350)
+  return { before, after: await badge() }
+}
+
+/** 等提示条消失 —— 否则下一轮会在上一轮的提示上"秒过"，等于没测 */
+const waitToastGone = async () => {
+  for (let i = 0; i < 60; i++) {
+    if (!(await evaluate(`(document.querySelector('.toast')||{}).textContent||''`))) return
+    await sleep(200)
+  }
+}
+
+/** 点保存并等提示条；返回 {text, err} */
+const saveAndWait = async (pattern) => {
+  await evaluate(clickByTidExpr('保存批注'))
+  let text = ''
+  let err = ''
+  for (let i = 0; i < 80; i++) {
+    await sleep(300)
+    text = await evaluate(`(document.querySelector('.toast')||{}).textContent||''`)
+    err = await evaluate(`(document.querySelector('.err')||{}).textContent||''`)
+    if (pattern.test(text) || err) break
+  }
+  return { text: text.replace(/\s+/g, ' '), err: err.replace(/\s+/g, ' ') }
+}
+
+console.log('\n[6c-2] 同一窗口连续保存两次（基线必须跟着走）')
+await waitToastGone()
+{
+  const d = await drawStroke(0.62)
+  check('第二笔真的画上了（前置条件，不然下面那条红得没意义）', d.after > d.before, `未保存 ${d.before} → ${d.after}`)
+}
+{
+  const r = await saveAndWait(/已覆盖/)
+  if (r.err) console.log(`     第二次保存报错: ${r.err.slice(0, 180)}`)
+  check(
+    '同一窗口第二次保存没被「原文件被改动过」挡下来',
+    /已覆盖/.test(r.text) && !r.err,
+    r.text.slice(0, 110) || '（没有提示）',
+  )
+  /*
+   * ⚠️ 光看"存上了"是不够的：stale 兜底那条路也能把这次保存救回来
+   * （重读 + 重建 + 重写，一样成功）。那样的话**基线更新这条修复是死是活都测不出来** ——
+   * 变异测试会假绿。所以这里必须排除兜底：
+   * 同一个窗口连着存两次，文件根本没被外部动过，不该出现"被改动过"。
+   */
+  check(
+    '第二次保存走的是正常路径（没有触发"文件被改动过"的兜底）',
+    !/被改动过/.test(r.text),
+    r.text.slice(0, 130),
+  )
+  const n = await countAnnots(copyPath)
+  check(
+    '第二次保存后批注数 = 原件 + 2（不是叠成 +3/+4）',
+    n === annotsBefore2 + 2,
+    `${annotsBefore2} → ${n}`,
+  )
+}
+
+console.log('\n[6c-3] 打开后文件被外部改动 → 自动重读重写')
+/*
+ * 模拟手法：往文件尾追一段 **PDF 注释**（`%` 开头，语法合法、不影响解析）。
+ * 长度变了、文件仍然是一份能读的 PDF —— 正是"被同步盘换成一个新版本"等价物。
+ * ⚠️ 不能随便追二进制垃圾：pdf-lib 解析失败的话，走的就不是重试路径而是"重建失败"，
+ *    那样这条判据会红在一个跟 bug 无关的地方。
+ */
+const beforeStale = (await stat(copyPath)).size
+await appendFile(copyPath, `\n% epl-sync-sim ${Date.now()}\n`)
+{
+  const after = (await stat(copyPath)).size
+  check('模拟外部改动：文件长度变了', after > beforeStale, `${beforeStale} → ${after}`)
+}
+await waitToastGone()
+{
+  const d = await drawStroke(0.75)
+  check('第三笔真的画上了（前置条件）', d.after > d.before, `未保存 ${d.before} → ${d.after}`)
+}
+{
+  // ⚠️ 只等**终态**。等 `/重写/` 会命中中间那句"正在按最新内容重写…"，
+  //    于是判据在还没写完的时候就下了结论。
+  const r = await saveAndWait(/已按最新内容整体重写/)
+  if (r.err) console.log(`     外部改动后保存报错: ${r.err.slice(0, 180)}`)
+  check(
+    '文件被外部改过时，保存没有丢批注（自动按最新内容重写）',
+    /已按最新内容整体重写/.test(r.text),
+    r.text.slice(0, 130) || '（没有提示）',
+  )
+  check(
+    '重写之后仍是「已覆盖原文件」，没被当成另存',
+    /已覆盖原文件/.test(r.text),
+    r.text.slice(0, 90),
+  )
+  const n = await countAnnots(copyPath)
+  check('重写后批注数 = 原件 + 3', n === annotsBefore2 + 3, `${annotsBefore2} → ${n}`)
 }
 
 // ---------------------------------------------------------------- 6d/6e

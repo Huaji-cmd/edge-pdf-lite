@@ -1505,8 +1505,24 @@ fn write_pdf_b64(
     // 备份已经落好了，所以这里清只读是安全的
     let readonly_cleared = clear_readonly(Path::new(&path));
 
-    std::fs::write(&path, &bytes)
-        .map_err(|e| format!("写不了 {}：{}", display_path(Path::new(&path)), e))?;
+    /*
+     * 整份写也必须落盘。`std::fs::write` 只写到 OS 的写回缓存，
+     * 对 U 盘（exFAT / Removable）来说，用户"保存成功"后立刻拔盘就可能丢。
+     * 只给增量那条加 sync、漏掉这条，等于没修 —— 拖进来的文件和浏览器版走的正是这里。
+     */
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|e| format!("写不了 {}：{}", display_path(Path::new(&path)), e))?;
+        f.write_all(&bytes)
+            .map_err(|e| format!("写不了 {}：{}", display_path(Path::new(&path)), e))?;
+        f.sync_all()
+            .map_err(|e| format!("写不了 {}（刷到磁盘时）：{}", display_path(Path::new(&path)), e))?;
+    }
     Ok(WriteResult {
         path: display_path(Path::new(&path)),
         backup: backup_out,
@@ -1543,6 +1559,59 @@ fn backup_before_write(
     Ok(Some(display_path(&bak)))
 }
 
+/// 增量保存发现"原文件被改过"时，错误串上的固定前缀。
+///
+/// 🔴 这是**前后端契约**：`App.vue` 靠它认出这条错误，然后**自动重试一次**
+///    （重读磁盘最新字节 → 重建产物 → 再写）。改这个串必须同步改前端
+///    的 `STALE_SRC_PREFIX`，否则用户看到的就又只剩"重开吧"——而重开等于
+///    丢掉内存里那些还没落盘的批注。
+const STALE_SRC: &str = "EPL_STALE_SRC|";
+
+/// 校验失败时往数据目录的 `save-diag.log` 追加一行现场记录。
+///
+/// 🔴 为什么需要它：用户那份文件来回查了三轮都定不了案 —— 大小对不上（差一层增量），
+///    可 mtime 又说"没人写过它"。这种矛盾只有**报错那一刻的时间戳**能解开：
+///      · 日志里的 mtime 是"刚刚" → 确实有别的程序正在写
+///      · mtime 还是几天前 → 这块盘（exFAT 可移动盘）的时间戳本身就不可信
+///    两条指向完全不同的修法，靠猜没意义。
+///
+/// ⚠️ 只在失败路径调用，正常保存一行都不写。
+/// ⚠️ 写日志失败必须**吞掉** —— 诊断用的东西绝不能把保存本身带崩。
+/// ⚠️ 时间是 UNIX 秒（不引 chrono）：`[DateTimeOffset]::FromUnixTimeSeconds(<值>)`
+///    就能换成人的时间。
+fn note_stale_save(
+    app: &tauri::AppHandle,
+    src: &Path,
+    meta: &std::fs::Metadata,
+    src_len: u64,
+) {
+    let Some(root) = data_root(&app.config().identifier) else {
+        return;
+    };
+    let unix = |t: std::io::Result<std::time::SystemTime>| -> String {
+        t.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_else(|| "?".to_string())
+    };
+    let line = format!(
+        "--- stale save ---\nsrc={}\nsrc_len={} disk_len={}\nmtime_unix={} ctime_unix={}\n",
+        display_path(src),
+        src_len,
+        meta.len(),
+        unix(meta.modified()),
+        unix(meta.created())
+    );
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("save-diag.log"))
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(line.as_bytes())
+        });
+}
+
 /*
  * 保存「增量更新」的结果：**原文件 + 一小段增量**。
  *
@@ -1558,8 +1627,10 @@ fn backup_before_write(
  * ⚠️ 只对"增量产物"成立（产物以原文件字节为前缀）。前端在调用前先比过文件头，
  *    不是增量就走老命令。
  */
+
 #[tauri::command]
 fn write_pdf_tail(
+    app: tauri::AppHandle,
     allowed: State<Allowed>,
     path: String,
     src_path: String,
@@ -1576,9 +1647,11 @@ fn write_pdf_tail(
     let meta = std::fs::metadata(&src)
         .map_err(|e| format!("读不了原文件 {}：{}", display_path(&src), e))?;
     if meta.len() != src_len {
+        // 先把现场记下来，再拒绝 —— 这是唯一能解开"大小变了但 mtime 没变"的记录
+        note_stale_save(&app, &src, &meta, src_len);
         return Err(format!(
-            "原文件在保存前被改动过（读到 {} 字节，现在是 {} 字节），为了不把它写坏，这次没有保存。\
-             重新打开这个文件后再保存一次。",
+            "{STALE_SRC}原文件在保存前被改动过（读到 {} 字节，现在是 {} 字节），\
+             这次没有写，原文件一个字节都没动。",
             src_len,
             meta.len()
         ));
@@ -1633,6 +1706,19 @@ fn write_pdf_tail(
             .map_err(|e| format!("写入 {} 失败：{}", display_path(&dst), e))?;
         f.flush()
             .map_err(|e| format!("写入 {} 失败：{}", display_path(&dst), e))?;
+        /*
+         * 🔴 必须 `sync_all`，`flush` 不够。
+         *
+         * `File::flush()` 对 `std::fs::File` 基本是**空操作** —— File 没有用户态缓冲区，
+         * 数据早就交给 OS 了，可它还在 Windows 的**写回缓存**里。
+         * 用户把 PDF 放在 U 盘/移动硬盘（exFAT 的 `DriveType: Removable`）上时，
+         * "保存成功"之后直接拔盘，缓存里那几 KB 就没了 —— 症状是文件大小变了、
+         * 批注却读不到，或者大小和时间戳互相打架，正是我们查了三轮的那种现场。
+         *
+         * 增量只有几 KB，这一次 sync 的代价可以忽略（实测保存仍在 300 ms 内）。
+         */
+        f.sync_all()
+            .map_err(|e| format!("写入 {} 失败（刷到磁盘时）：{}", display_path(&dst), e))?;
     }
 
     Ok(WriteResult {

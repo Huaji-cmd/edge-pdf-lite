@@ -319,6 +319,65 @@ const run = async (): Promise<void> => {
     )
 
     /*
+     * ---------------------------------------------------------------- 重复保存不能叠层
+     *
+     * 🔴 用户报的那个文件：同一个窗口存了十来次，攒出 58 个注释对象、页面上高亮叠成几层。
+     *    原因是 writer 每次把 **store 里的全部批注**写成新对象追加进 `/Annots`，
+     *    而保存成功后 store 并不清空（批注还要留在屏幕上看）—— 于是同一批被写 N 遍。
+     *
+     * ⚠️ 判据必须量**页面上真正挂着的注释数**，不能数字节里 `/NM` 出现了几次：
+     *    增量更新不回收旧对象，孤儿一直留在文件里，那种数法永远看不出这个问题
+     *    （它只会随着保存次数单调变大，正好把 bug 当成"正常增长"）。
+     */
+    const countEplAnnots = async (bytes: Uint8Array): Promise<number> => {
+      /*
+       * 用 pdf-lib 直接数 `/Annots` 里的条目，不走 pdf.js ——
+       * `getAnnotations()` 的 `id` 是对象引用、`title` 也不稳（实测这里拿到 0 条）。
+       * 这里要的恰恰是"页面上真的挂着几个"，所以数 `/NM` 前缀。
+       */
+      const {
+        PDFDocument: PL,
+        PDFName,
+        PDFArray,
+        PDFDict,
+        PDFRef,
+        PDFString: PLString,
+        PDFHexString: PLHex,
+      } = await import('@cantoo/pdf-lib')
+      const doc = await PL.load(bytes)
+      let n = 0
+      for (const page of doc.getPages()) {
+        const arr = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray)
+        if (!arr) continue
+        for (let i = 0; i < arr.size(); i++) {
+          const item = arr.get(i)
+          const dict = item instanceof PDFRef ? doc.context.lookup(item) : undefined
+          if (!(dict instanceof PDFDict)) continue
+          const nm = dict.lookup(PDFName.of('NM'))
+          if (nm instanceof PLString || nm instanceof PLHex) {
+            if (nm.decodeText().startsWith('epl:')) n++
+          }
+        }
+      }
+      return n
+    }
+    /*
+     * ⚠️ 预期值要算上样本自带的 —— `annot-fixture.pdf` 本来就是用我们 writer 生成的，
+     *    那 9 条也带 `epl:` 前缀。所以"新增 8 条"的结果是 9+8=17，不是 8。
+     *    这条判据真正要看的是**第二次不比第一次多**：多出来就说明又写了一遍。
+     */
+    const baseEpl = await countEplAnnots(original)
+    const onceCount = await countEplAnnots(written)
+    const twice = await buildAnnotatedPdf(written, NEW)
+    const twiceCount = await countEplAnnots(twice)
+    const want = baseEpl + NEW.length
+    check(
+      '同一批批注存第二次不会写两遍（页面上的注释数不翻倍）',
+      onceCount === want && twiceCount === onceCount,
+      `原有 ${baseEpl} + 新增 ${NEW.length} = ${want}；第一次 ${onceCount} / 第二次 ${twiceCount}`,
+    )
+
+    /*
      * ---------------------------------------------------------------- 全库扫描次数
      *
      * 🔴 这条量的是**结构**，不是时间 —— 机器快慢不影响结论。

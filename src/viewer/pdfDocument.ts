@@ -16,15 +16,33 @@ export class PdfDocument {
   readonly name: string
   readonly numPages: number
   /**
-   * 原始文件字节。
+   * 原始文件字节（**保存基线**）。
    *
    * 为什么要留一份：`getDocument()` 会 **transfer** `ArrayBuffer` 的所有权，
    * 调用之后传进去的那个 buffer 就是 detached 状态、读不出来了。
    * 而导出批注必须基于**原始文件**（要走增量保存），所以这里先复制一份。
    * 代价是多占一份文件大小的内存 —— 对 20–50MB 的文件可接受，
    * 若将来要再省，可以改成"只在用户真的点了导出时才重新读一次文件"。
+   *
+   * 🔴 它同时是**增量保存的长度基准**（`App.vue` 把它当 `srcLen` 传给 Rust）。
+   *    覆盖保存成功后必须换成刚写出去的那份产物，否则磁盘已经变长、
+   *    基准还停在打开时 —— 第二次保存必定报"原文件在保存前被改动过"。
    */
-  readonly originalBytes: Uint8Array
+  private _originalBytes: Uint8Array
+
+  get originalBytes(): Uint8Array {
+    return this._originalBytes
+  }
+
+  /**
+   * 覆盖保存成功后调用：把基线换成**磁盘上现在的那份字节**。
+   *
+   * ⚠️ 只在「写回原文件」时调用。另存为的时候原文件没变，
+   *    基线一换反而会让下次保存对不上（基准是新的、磁盘是旧的）。
+   */
+  replaceBaseline(bytes: Uint8Array): void {
+    this._originalBytes = bytes
+  }
 
   private readonly task: pdfjsLib.PDFDocumentLoadingTask
   private readonly doc: pdfjsLib.PDFDocumentProxy
@@ -43,7 +61,7 @@ export class PdfDocument {
     this.doc = doc
     this.name = name
     this.numPages = doc.numPages
-    this.originalBytes = originalBytes
+    this._originalBytes = originalBytes
   }
 
   static async open(bytes: Uint8Array, name: string): Promise<PdfDocument> {

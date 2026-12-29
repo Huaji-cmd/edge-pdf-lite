@@ -23,8 +23,17 @@
  * （方案里也是这么定的）—— 这一版先保证功能正确，UI 上用遮罩把等待时间显性化。
  */
 
-import { PDFDocument, PDFString, PDFHexString, ParseSpeeds } from '@cantoo/pdf-lib'
-import type { PDFRef, PDFFont } from '@cantoo/pdf-lib'
+import {
+  PDFDocument,
+  PDFString,
+  PDFHexString,
+  PDFName,
+  PDFDict,
+  PDFArray,
+  PDFRef,
+  ParseSpeeds,
+} from '@cantoo/pdf-lib'
+import type { PDFFont, PDFObject } from '@cantoo/pdf-lib'
 import type { Annotation, InkAnnot, RectAnnot, FreeTextAnnot } from './types'
 import { isMarkup, normalizeRect, bboxOfQuads, bboxOfPoints } from './types'
 import { lineHeightOf, textPad } from './textWrap'
@@ -420,6 +429,58 @@ function annotDict(
   return dict
 }
 
+/** `/NM` 的前缀 —— 写回时 `NM = 'epl:' + id`，读回来靠它认出"这条是我们写的" */
+const NM_PREFIX = 'epl:'
+
+/**
+ * 把页面上「和这次要写的批注同一个 id」的旧注释摘掉，返回摘掉的条数。
+ *
+ * 🔴 为什么必须做：`buildAnnotatedPdf` 每次把 **store 里的全部批注**写成新对象
+ *    追加进 `/Annots`，而保存成功后 store **不会清空**（批注还要留在屏幕上看）。
+ *    于是同一个窗口里保存第二次 = 同一批批注被写第二遍：
+ *      · 页面上高亮叠成两层（颜色变深）
+ *      · `/NM` 数量翻倍，文件每存一次涨一大截
+ *    用户报的那个文件就是这么攒出来的：13 次增量、58 个注释对象。
+ *
+ * 只摘**同 id** 的 —— 别的会话/别的工具写进去的注释（包括我们更早写的、
+ * 早就不在 store 里的那些）一律不动。所以"重开 → 再画几条 → 保存"
+ * 不会误删旧批注。
+ *
+ * ⚠️ 必须**先摘后写**。`addAnnot` 之后再按 id 扫，会把刚加进去的那条一起删掉。
+ */
+function stripSavedAnnots(pdf: PDFDocument, ids: ReadonlySet<string>): number {
+  if (!ids.size) return 0
+  const ctx = pdf.context
+  let removed = 0
+  for (const page of pdf.getPages()) {
+    const arr = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray)
+    if (!arr || arr.size() === 0) continue
+    let hit = 0
+    const keep: PDFObject[] = []
+    for (let i = 0; i < arr.size(); i++) {
+      const item = arr.get(i)
+      const dict = item instanceof PDFRef ? ctx.lookup(item) : undefined
+      if (dict instanceof PDFDict) {
+        const nm = dict.lookup(PDFName.of('NM'))
+        if (nm instanceof PDFString || nm instanceof PDFHexString) {
+          const s = nm.decodeText()
+          if (s.startsWith(NM_PREFIX) && ids.has(s.slice(NM_PREFIX.length))) {
+            hit++
+            continue
+          }
+        }
+      }
+      keep.push(item)
+    }
+    if (!hit) continue
+    const next = PDFArray.withContext(ctx)
+    for (const it of keep) next.push(it)
+    page.node.set(PDFName.of('Annots'), next)
+    removed += hit
+  }
+  return removed
+}
+
 /**
  * 生成一份带批注的 PDF。
  *
@@ -531,6 +592,13 @@ export async function buildAnnotatedPdf(
       // 哪怕上面抛了，也必须把 snapshot 还回去 —— 否则后面 commit() 直接报错
       ctx.snapshot = savedSnapshot
     }
+
+    /*
+     * 先摘掉同 id 的旧注释，再挂新的 —— 否则同一批批注会被写两遍
+     * （见 stripSavedAnnots 的说明）。只摘 store 里有的那些 id，
+     * 所以"重开文件 → 再画几条 → 保存"不会动到历史上已经写进文件的那批。
+     */
+    stripSavedAnnots(pdf, new Set(annotations.map((a) => a.id)))
 
     for (const [pageNumber, refs] of refsByPage) {
       // addAnnot() 内部会 normalize：页面本来没有 /Annots 时自动建一个空数组。

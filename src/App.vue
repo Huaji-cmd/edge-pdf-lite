@@ -737,14 +737,16 @@ async function openMarkdown(bytes: Uint8Array, name: string, path: string): Prom
 }
 
 /**
- * 把「抛出来/拒掉的那个东西」变成一句能给人看的话。
+ * Rust 侧「原文件在打开之后被改过」的错误前缀。
  *
- * 🔴 这不是洁癖：Tauri 命令返回 `Result<_, String>` 时，**失败拒的是一个字符串**，
- *    不是 `Error` 对象。前端写 `(e as Error).message` 拿到的是 `undefined` ——
- *    用户看到的就是"保存失败：undefined"，真正的错误（拒绝访问 / 只读 / 不在白名单）
- *    一个字都没露出来。这一条让用户白报了一次 bug，我这边也白猜了一轮。
+ * 🔴 与 `src-tauri/src/lib.rs` 的 `STALE_SRC` 是同一份契约，两边必须一起改。
+ *    它存在的唯一理由是让这里能**自动重试**：这条错误意味着"内存里那批批注还没落盘"，
+ *    直接把错误丢给用户、让他重开，等于把批注丢了。
  */
-function errTextOf(e: unknown): string {
+const STALE_SRC_PREFIX = 'EPL_STALE_SRC|'
+
+/** 原始错误文本（**带**前缀）。判断"是不是那条错误"必须用它，不能用剥过的 */
+function rawErrText(e: unknown): string {
   if (typeof e === 'string') return e
   if (e instanceof Error) return e.message
   if (e && typeof e === 'object' && 'message' in e) {
@@ -756,6 +758,27 @@ function errTextOf(e: unknown): string {
   } catch {
     return String(e)
   }
+}
+
+function isStaleSrc(e: unknown): boolean {
+  // ⚠️ 这里必须用 rawErrText。用 errTextOf 的话前缀已经被剥掉，
+  //    判断永远 false —— 重试逻辑静默不生效，用户看到的还是"重开吧"。
+  //    （这个错端到端跑一次就现原形了，浏览器里测不出来。）
+  return rawErrText(e).startsWith(STALE_SRC_PREFIX)
+}
+
+/**
+ * 把「抛出来/拒掉的那个东西」变成一句能给人看的话。
+ *
+ * 🔴 这不是洁癖：Tauri 命令返回 `Result<_, String>` 时，**失败拒的是一个字符串**，
+ *    不是 `Error` 对象。前端写 `(e as Error).message` 拿到的是 `undefined` ——
+ *    用户看到的就是"保存失败：undefined"，真正的错误（拒绝访问 / 只读 / 不在白名单）
+ *    一个字都没露出来。这一条让用户白报了一次 bug，我这边也白猜了一轮。
+ */
+function errTextOf(e: unknown): string {
+  const raw = rawErrText(e)
+  // 前缀是给代码看的，别出现在用户眼前
+  return raw.startsWith(STALE_SRC_PREFIX) ? raw.slice(STALE_SRC_PREFIX.length) : raw
 }
 
 // ---------------------------------------------------------------- 文件列表
@@ -1200,45 +1223,75 @@ async function exportAnnotated(): Promise<void> {
      * 产物不是增量（writer 回退到全量重写）、文件头对不上。
      */
     const srcPath = currentSourcePath.value
-    const originalLen = d.originalBytes.length
-    const canTail =
-      srcPath !== '' && bytes.length > originalLen && sameHead(bytes, d.originalBytes, 4096)
 
-    // ⚠️ 参数名用 **camelCase**：Tauri v2 按前端 camelCase → Rust snake_case
-    //    来匹配，写成 `make_backup` 会直接报 "missing required key"。
-    const res = canTail
-      ? await invoke<{
-          path: string
-          backup: string | null
-          readonly_cleared: boolean
-        }>('write_pdf_tail', {
-          path: target,
-          srcPath,
-          // Rust 会核对原文件长度：读完之后被改过就拒绝写（宁可让它重开）
-          srcLen: originalLen,
-          tailB64: bytesToBase64(bytes.subarray(originalLen)),
-          makeBackup: overwrite,
-          backupDir: backupDir ?? null,
-        })
-      : await invoke<{
-          path: string
-          backup: string | null
-          readonly_cleared: boolean
-        }>('write_pdf_b64', {
-          path: target,
-          b64: bytesToBase64(bytes),
-          makeBackup: overwrite,
-          // ⚠️ 显式给 `null` 而不是留 undefined：Tauri v2 对 `Option<T>` 参数
-          //    缺省行为不够明确，传 null 一定被当成 None
-          backupDir: backupDir ?? null,
-        })
+    type WriteRes = { path: string; backup: string | null; readonly_cleared: boolean }
+
+    /**
+     * 把产物写到磁盘：能用增量就只传尾巴，否则整份 base64。
+     *
+     * ⚠️ 参数名用 **camelCase**：Tauri v2 按前端 camelCase → Rust snake_case
+     *    来匹配，写成 `make_backup` 会直接报 "missing required key"。
+     * ⚠️ `backupDir` 显式给 `null` 而不是留 undefined：Tauri v2 对 `Option<T>`
+     *    缺省行为不够明确，传 null 一定被当成 None。
+     */
+    const writeOut = async (out: Uint8Array, base: Uint8Array): Promise<WriteRes> => {
+      const canTail = srcPath !== '' && out.length > base.length && sameHead(out, base, 4096)
+      const common = { path: target, makeBackup: overwrite, backupDir: backupDir ?? null }
+      return canTail
+        ? invoke<WriteRes>('write_pdf_tail', {
+            ...common,
+            srcPath,
+            // Rust 会核对原文件长度：读完之后被改过就拒绝写
+            srcLen: base.length,
+            tailB64: bytesToBase64(out.subarray(base.length)),
+          })
+        : invoke<WriteRes>('write_pdf_b64', { ...common, b64: bytesToBase64(out) })
+    }
+
+    let res: WriteRes
+    let rewroteNote = ''
+    try {
+      res = await writeOut(bytes, d.originalBytes)
+    } catch (e) {
+      if (!isStaleSrc(e) || srcPath === '') throw e
+
+      /*
+       * 原文件在打开之后被改过 —— 最常见的不是"有人编辑了它"，而是
+       * **网盘/同步客户端把另一台设备存的版本覆盖下来了**（mtime 还是旧的，
+       * 大小却变了，用户完全看不出来）。
+       *
+       * 光把错误丢给用户不行：内存里那批批注还没落盘，让他"重开"就是丢。
+       * 所以重读一遍磁盘上的最新内容，拿它当新底座重建 —— 批注写进去，
+       * 那次外部改动也没被覆盖掉。
+       *
+       * ⚠️ 只重试一次。文件一直在变（同步还没停）的话，第二次照样会失败，
+       *    这时让错误冒上去，用户至少知道该关掉网盘再试。
+       */
+      showToast('原文件在打开后被改动过（多半是网盘同步），正在按最新内容重写…')
+      const fresh = await readBytesByPath(srcPath)
+      const rebuilt = await buildAnnotatedPdf(fresh, list, { cjkFont })
+      res = await writeOut(rebuilt, fresh)
+      // 覆盖模式下磁盘上现在就是 rebuilt —— 基线必须跟着走，否则下次保存还会撞
+      if (overwrite) doc.value?.replaceBaseline(rebuilt)
+      rewroteNote = '（原文件在打开后被改动过，已按最新内容整体重写）'
+    }
+
+    /*
+     * 🔴 覆盖保存成功后，磁盘上的文件已经变长（原文件 + 尾巴），
+     *    而内存里的基线还停在打开那一刻 —— 不换的话，同一个窗口里**下一次保存
+     *    必定**报"原文件在保存前被改动过"。用户报的就是这个。
+     *
+     * 另存为不换：原文件根本没被写过，基准换来反而对不上。
+     */
+    if (overwrite && !rewroteNote) doc.value?.replaceBaseline(bytes)
+
     done()
 
     const parts: string[] = [overwrite ? '已覆盖原文件' : '已保存']
     if (res.backup) parts.push(`原件备份：${res.backup}`)
     // 只读文件写不进去 —— 我们取消了只读才写成功的，这件事必须说出来
     if (res.readonly_cleared) parts.push('原文件是只读的，已取消只读')
-    showToast(`${parts.join(' · ')}${note}：${res.path}`, res.path)
+    showToast(`${parts.join(' · ')}${note}${rewroteNote}：${res.path}`, res.path)
   } catch (e) {
     console.error('[save] 失败', e)
     errorText.value = `保存失败：${errTextOf(e)}`
