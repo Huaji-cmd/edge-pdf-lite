@@ -1,7 +1,7 @@
 # edge-pdf-lite
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.0.0-4FC08D.svg)](https://github.com/Huaji-cmd/edge-pdf-lite/releases)
+[![Version](https://img.shields.io/badge/version-v2.1.0-4FC08D.svg)](https://github.com/Huaji-cmd/edge-pdf-lite/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D6.svg)](#)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://v2.tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D.svg)](https://vuejs.org/)
@@ -10,13 +10,13 @@
 轻量 **PDF / Markdown / TXT / EPUB 阅读器** + PDF 批注编辑器，面向**低配 Windows**（8 GB 内存那一档）。
 
 > **定位**：不比 Edge 差，但**只在必须付的时候付一次**；并且做 Edge 没有的几件事
-> —— 双页并排、阅读位置记忆、批注写回 PDF，以及把 Markdown 笔记并进同一个阅读器
-> （只读、可缩放、有标题大纲；要批注就先转 PDF）。
+> —— 双页并排、阅读位置记忆、批注写回 PDF，以及把 Markdown 笔记和 TXT / EPUB 电子书
+> 并进同一个阅读器（只读、可缩放、有标题大纲；要批注就先转 PDF）。
 
-> 📌 **`v2.0.0`**：从"PDF 批注编辑器"长成 **PDF / Markdown 双格式阅读器** ——
-> Markdown 只读阅读（大纲 / 字号缩放 / 公式 / 代码高亮 / 本地图片）、双端 Ctrl+F 页内查找、
-> 应用内一键转 PDF（Edge 无头打印，零安装依赖）。
-> 上一版 `v1.4.0` 收的两条硬伤（划线串行、大文件保存几分钟）完整说明在下面的更新日志里。
+> 📌 **`v2.1.0`**：阅读器扩到 **PDF / Markdown / TXT / EPUB 四格式** ——
+> TXT（自动识别 GBK 等编码、硬换行合并、章节大纲）与 EPUB（EPUB2 / EPUB3、图片、nav 目录）
+> 走同一条**连续重排阅读通道**；Kindle 的私有格式（MOBI / AZW3 / AZW）不做原生解析，
+> 打开时给出用 Calibre 转 EPUB 的引导（含安装位置与官网下载入口）。
 
 > 仍为**个人项目**：不接收 PR（理由见 [SECURITY.md](SECURITY.md)），Issue 可以提。
 
@@ -52,7 +52,7 @@
 
 | 项 | 值 |
 |---|---|
-| **当前版本** | [`v2.0.0`](https://github.com/Huaji-cmd/edge-pdf-lite/releases/tag/v2.0.0) |
+| **当前版本** | [`v2.1.0`](https://github.com/Huaji-cmd/edge-pdf-lite/releases/tag/v2.1.0) |
 | **仓库状态** | 已公开，**未归档**（可读、可 fork） |
 | **维护** | 个人自用，按需更新；**不接收 PR**，Issue 可以提 |
 
@@ -64,8 +64,8 @@
 `v1.3.0` 是"真的拿它当生产力工具用了一周"之后的一轮：中文能写进 PDF 了，
 保存 / 退出这条链路上的几个坑也补齐了。
 
-`v1.4.0` 是拿一本 92 MB 的扫描书当主力读物之后的一轮：划线串行、保存卡几分钟，
-这两个都是一用就撞上的问题，不是测试能提前发现的。
+`v2.0.0` 把 Markdown 笔记并进同一个阅读器（只读、可缩放、经应用内一键转 PDF 就能批注）；
+`v2.1.0` 再把 TXT / EPUB 接进同一条连续重排通道，并给 Kindle 的私有格式加上转换引导。
 
 仍然**不接收代码补丁**：我看不到每一行改动，收下一个自己没审过的 PR，对所有使用者都更糟。
 想改请 fork（MIT 允许）—— `docs/` 里那批"为什么这么定"的推导，比代码本身更有参考价值。
@@ -74,14 +74,15 @@
 
 ## 更新日志
 
-### 未发布 — TXT / EPUB 阅读 + MOBI 引导（2026-12-29）
+### `v2.1.0` — TXT / EPUB 阅读 + Kindle 格式引导（2026-12-29）
 
 | 变化 | 说明 |
 |---|---|
 | **能读 TXT / EPUB 了** | 和 Markdown 共用同一条**连续重排阅读通道**：字号缩放重排、标题/章节大纲、Ctrl+F 页内查找、阅读位置记忆、主题切换全都一样；**只读**（不批注、不写回） |
 | **TXT** | 自动识别编码（UTF-8 / UTF-16 BOM / **GB18030（GBK）**）；合并硬换行；「第 X 章 / 回 / 节 / 序章 / 番外…」短行自动当章节进大纲 |
 | **EPUB** | EPUB2 / EPUB3 都读：zip 解包 → 按 spine 合并全章 → DOMPurify 净化 → 图片从 zip 解出（Blob URL，不联网）→ nav / NCX 目录。**书内 CSS 一律丢弃**，用应用自己的排版。带 DRM 的 EPUB 会明确拒绝（不提供解密） |
-| **MOBI / AZW3 / AZW** | 不原生解析（Kindle 私有容器，不划算）：打开 `.mobi` / `.azw3` / `.azw` 弹引导框，给出用 Calibre 转 EPUB 的步骤 ← 转完拖回本应用就能读 |
+| **MOBI / AZW3 / AZW** | 不原生解析（Kindle 私有容器，不划算）：打开 `.mobi` / `.azw3` / `.azw` 弹引导框，给出 Calibre 图形界面 / 命令行步骤、常见安装位置、安装引导与官网下载入口（固定官方地址，走系统浏览器）← 转完拖回本应用就能读 |
+| **保存链路修复** | 覆盖保存成功后更新增量基线（同一窗口连续保存不再被「原文件被改动过」挡下）；同一批批注重复保存先摘旧注释再写（不再叠层）；写后 `sync_all` 防 U 盘拔盘丢数据；文件被外部改动时自动重读最新字节并重写一次，不丢批注 |
 | **按需加载** | TXT / EPUB 解析器各自是独立 chunk（EPUB 含 fflate，约 9 KB），**只读 PDF 的用户一个字节都不多付**；没有插件下载机制，CSP 与安全模型不变 |
 | **闸门同步** | 文件列表 / 对话框 / 拖放都认 `.txt` `.epub` `.mobi` `.azw3` `.azw`；读取闸门只放行 pdf / md / markdown / txt / epub（Kindle 格式不读字节，只弹引导）；TXT / EPUB 单个文件上限 32 MiB，EPUB 解压后总量上限 64 MiB |
 
@@ -272,7 +273,7 @@ npm run test:md                      # 只跑 Markdown 阅读通道（渲染 / �
 npm run test:ebooks                  # 只跑 TXT / EPUB / MOBI 引导（渲染 / 编码 / 安全 / DRM）
 npm run testdata:ebooks              # 生成电子书测试语料（txt / epub / mobi 样本）
 npm run testdata:md                  # 生成 Markdown 测试语料（含 2 MB 大文件与本地图片）
-npm run test:exe                     # 打包后 exe 的端到端验证（60 项）
+npm run test:exe                     # 打包后 exe 的端到端验证（153 项）
 npm run test:exe:heal                # 专测 WebView2 profile 自愈（17 项）
 npm run edge:shot <pdf> [页码]       # 用 Edge 内置查看器（PDFium）截图做对照
 ```
@@ -418,7 +419,7 @@ exe **没有做代码签名**（签名证书要花钱，这是个人项目），
   比如判"批注写进去了"用的是 pdf-lib 直查 `/Annots` 且要求**恰好 +1**
   （测试样本本来就带 113 条批注，写成"大于 0"的话 writer 一行不写也照样绿）。
 - 新判据一律做**变异测试**：把修复注回去，确认测试真的变红，再还原。
-- `npm test` **十一套**（含 Markdown / 电子书通道与 PDF 查找）；`npm run test:exe` **133** 项（含打包后桌面端专有能力）；
+- `npm test` **十一套**（含 Markdown / 电子书通道与 PDF 查找）；`npm run test:exe` **153** 项（含打包后桌面端专有能力）；
   `npm run test:exe:heal` 另测 profile 自愈与单实例。
 - Rust 侧另有 **10 项单元测试**（`cd src-tauri && cargo test`），只测纯逻辑：
   图片相对路径的越界拒绝、扩展名白名单、PDF / Markdown 的大小闸门、
