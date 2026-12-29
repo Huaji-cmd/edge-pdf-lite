@@ -24,10 +24,10 @@ const emit = defineEmits<{ go: [id: string] }>()
 <template>
   <div class="md-outline" data-tid="md-outline">
     <div v-if="!headings.length" class="empty">
-      <p>这份 Markdown 没有标题</p>
+      <p>这份文档没有目录</p>
       <p class="dim">
-        用 <code># 标题</code> 写出来的行才会进目录。<br />
-        没有标题也能正常阅读和缩放。
+        Markdown 用 <code># 标题</code> 生成目录；TXT 以「第 X 章」这类章节行生成；<br />
+        EPUB 用书内自带的目录。没有目录也能正常阅读和缩放。
       </p>
     </div>
 

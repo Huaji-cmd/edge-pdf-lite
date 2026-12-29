@@ -13,6 +13,7 @@
 import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import Icon from './Icon.vue'
 import type { ViewMode } from './types'
+import { isReflowKind } from './documentKind'
 import type { DocKind } from './documentKind'
 import type { ToolKind, ToolColors, PointerMode, Rgb } from '@/annot/types'
 import { swatchesFor, POINTER_MODES, isColorTool, INK_WIDTHS, INK_WIDTH_LABELS } from '@/annot/types'
@@ -80,7 +81,11 @@ const emit = defineEmits<{
   'convert-guide': []
 }>()
 
-/** 当前是不是 Markdown（决定一整排控件显不显示） */
+/**
+ * 当前是不是连续重排文档（Markdown / TXT / EPUB）—— 决定一整排页式/批注控件显不显示。
+ * 「转 PDF 后批注」只对 Markdown 提供（打印管线目前只做 Markdown）。
+ */
+const isReflow = computed(() => isReflowKind(props.docKind))
 const isMd = computed(() => props.docKind === 'markdown')
 
 // ---------------------------------------------------------------- 批注面板开合
@@ -118,7 +123,7 @@ const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8]
  */
 const MD_ZOOM_STEPS = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2, 2.25, 2.5]
 
-const steps = computed(() => (isMd.value ? MD_ZOOM_STEPS : ZOOM_STEPS))
+const steps = computed(() => (isReflow.value ? MD_ZOOM_STEPS : ZOOM_STEPS))
 
 function stepZoom(dir: 1 | -1): void {
   const cur = props.scale
@@ -253,12 +258,12 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
 <template>
   <div class="ribbon" :class="{ 'annot-open': annotOpen }">
     <!-- ============================================ 左半：阅读 -->
-    <button class="rb" data-tid="open" title="打开 PDF / Markdown" @click="emit('open')">
+    <button class="rb" data-tid="open" title="打开文档" @click="emit('open')">
       <Icon name="folder" />
     </button>
     <span class="sep" />
 
-    <template v-if="numPages && !isMd">
+    <template v-if="numPages && !isReflow">
       <button class="rb" data-tid="prev" title="上一页 (PageUp)" @click="emit('step-page', -1)">
         <Icon name="prev" />
       </button>
@@ -303,7 +308,7 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
       <Icon name="plus" />
     </button>
     <button
-      v-if="!isMd"
+      v-if="!isReflow"
       class="rb"
       data-tid="fit-width"
       title="适应宽度"
@@ -312,7 +317,7 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
       <Icon name="fitw" />
     </button>
     <button
-      v-if="!isMd"
+      v-if="!isReflow"
       class="rb"
       data-tid="fit-page"
       title="适应整页"
@@ -333,9 +338,9 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
       <span class="md-convert-label">转 PDF 后批注</span>
     </button>
 
-    <!-- 展开批注时收起这两组，给批注工具腾地方（Markdown 下整组不存在） -->
-    <span v-if="!isMd" class="sep grp-optional" />
-    <span v-if="!isMd" class="grp grp-optional">
+    <!-- 展开批注时收起这两组，给批注工具腾地方（重排文档下整组不存在） -->
+    <span v-if="!isReflow" class="sep grp-optional" />
+    <span v-if="!isReflow" class="grp grp-optional">
       <button
         class="rb"
         :class="{ on: mode === 'single' }"
@@ -364,8 +369,8 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
       </button>
     </span>
 
-    <span v-if="!isMd" class="sep grp-optional" />
-    <span v-if="!isMd" class="grp grp-optional">
+    <span v-if="!isReflow" class="sep grp-optional" />
+    <span v-if="!isReflow" class="grp grp-optional">
       <button
         v-for="m in POINTER_MODES"
         :key="m"
@@ -383,11 +388,11 @@ const POINTER_MODE_TIP: Record<PointerMode, string> = {
     <span class="spacer" />
 
     <!--
-      Markdown 下这一整排**不存在**：批注、撤销/重做、未保存、保存都是 PDF 专属。
-      用 `<template v-if>` 一次性摘掉，而不是逐个加 v-if —— 少一个就是"Markdown 上
+      重排文档（Markdown / TXT / EPUB）下这一整排**不存在**：批注、撤销/重做、未保存、保存都是 PDF 专属。
+      用 `<template v-if>` 一次性摘掉，而不是逐个加 v-if —— 少一个就是"重排文档上
       出现了一个点不动的保存按钮"。
     -->
-    <template v-if="!isMd">
+    <template v-if="!isReflow">
     <span class="sep" />
 
     <!-- 批注工具组：默认收起，点「批注」向左展开 -->

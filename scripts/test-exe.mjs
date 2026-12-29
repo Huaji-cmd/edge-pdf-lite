@@ -97,8 +97,17 @@ const proc = spawn(EXE, [], {
   stdio: 'ignore',
   env: {
     ...process.env,
-    // ⚠️ 没有这个环境变量，WebView2 不会开调试端口，CDP 连不上去
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
+    /*
+     * ⚠️ 没有这个环境变量，WebView2 不会开调试端口，CDP 连不上去
+     *
+     * 受限环境（例如 CI / 代理会话里 WebView2 的 GPU 子进程无法建沙箱）下，
+     * WebView2 会以 `FATAL: GPU process isn't usable` 直接退出、调试端口永远不出现。
+     * 那种情况用 `EPL_WEBVIEW2_EXTRA_ARGS="--no-sandbox --disable-gpu-sandbox"` 追加参数
+     * 就能跑 —— 只影响这次测试启动，不改产品代码里的任何东西。
+     */
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}${
+      process.env.EPL_WEBVIEW2_EXTRA_ARGS ? ` ${process.env.EPL_WEBVIEW2_EXTRA_ARGS}` : ''
+    }`,
     // 把整个数据目录（profile + 白名单 + 自愈标记）挪进沙箱，真实那份完全不动
     WEBVIEW2_USER_DATA_FOLDER: SANDBOX,
     // 预先放行测试要碰的目录（理由见文件头附近 ALLOW_ROOTS 的说明）
@@ -1572,10 +1581,11 @@ if (existsSync(MD_DOC) && existsSync(MD_BASIC_ASSET)) {
   r = await tryInvoke('read_doc_asset', { docPath: PDF, relPath: 'md-assets/diagram.png' })
   check('只有 Markdown 能引用本地图片（PDF 不行）', !r.ok && /Markdown/.test(r.err), r.err)
 
-  // 统一读取入口：Markdown 走 read_doc_bytes；非文档后缀仍然被拒
+  // 统一读取入口：Markdown 走 read_doc_bytes；仍不支持的后缀继续被拒
+  // （.txt/.epub 自 M16 起是合法文档类型，这里换成 .docx 做对照）
   r = await tryInvoke('read_doc_bytes', { path: MD_DOC })
   check('（对照）read_doc_bytes 读得到 Markdown', r.ok && r.len > 500, r.ok ? `${r.len} 字节` : r.err)
-  const NOT_DOC = join(TESTDATA_DIR, 'not-a-doc.txt')
+  const NOT_DOC = join(TESTDATA_DIR, 'not-a-doc.docx')
   await writeFile(NOT_DOC, 'hello\n')
   r = await tryInvoke('read_doc_bytes', { path: NOT_DOC })
   check('read_doc_bytes 仍然拒绝非文档后缀', !r.ok && /只处理/.test(r.err), r.err)
@@ -1817,6 +1827,110 @@ console.log('\n[7c] 桌面版打开 Markdown：拖入的文件没有真实路径
   )
   check('确实没有去磁盘读图片（没有 img 元素）', noPath.imgs === 0, `img=${noPath.imgs}`)
   check('Markdown 下批注 / 保存入口都不存在', !noPath.annot && !noPath.save)
+}
+
+// ---------------------------------------------------------------- 7c-2. TXT / EPUB / MOBI 引导（M16）
+console.log('\n[7c-2] 桌面版打开 TXT / EPUB + MOBI 引导：按需 chunk 与读取闸门')
+/*
+ * 这一段专门验证**打包后的 exe** 里 M16 的链路：
+ *   · 动态 import 的 chunk（txtDocument / epubDocument）在 tauri.localhost + CSP 下能加载；
+ *   · Rust 的 read_doc_bytes 放行 txt / epub、拒绝 mobi；
+ *   · EPUB 的图片 Blob 在 WebView2 里真的画得出来。
+ */
+{
+  const d = await send('DOM.getDocument', { depth: -1 })
+  const inp = await send('DOM.querySelector', {
+    nodeId: d.root.nodeId,
+    selector: 'input[data-tid="open-input"]',
+  })
+  const TXT = join(TESTDATA_DIR, 'txt-basic.txt')
+  const EPUB = join(TESTDATA_DIR, 'book.epub')
+  const MOBI = join(TESTDATA_DIR, 'sample.mobi')
+  const AZW3 = join(TESTDATA_DIR, 'sample.azw3')
+  const AZW = join(TESTDATA_DIR, 'sample.azw')
+
+  // 闸门：能读 txt / epub，不读 Kindle 格式（只导流到引导框）
+  if (existsSync(TXT)) {
+    r = await tryInvoke('read_doc_bytes', { path: TXT })
+    check('read_doc_bytes 读得到 TXT', r.ok && r.len > 100, r.ok ? `${r.len} 字节` : r.err)
+  }
+  if (existsSync(EPUB)) {
+    r = await tryInvoke('read_doc_bytes', { path: EPUB })
+    check('read_doc_bytes 读得到 EPUB', r.ok && r.len > 1000, r.ok ? `${r.len} 字节` : r.err)
+  }
+  for (const [label, f] of [['MOBI', MOBI], ['AZW3', AZW3], ['AZW', AZW]]) {
+    if (!existsSync(f)) continue
+    r = await tryInvoke('read_doc_bytes', { path: f })
+    check(`read_doc_bytes 不读 ${label}（只弹引导）`, !r.ok && /只处理/.test(r.err), r.err)
+  }
+
+  if (existsSync(TXT)) {
+    await send('DOM.setFileInputFiles', { files: [TXT], nodeId: inp.nodeId })
+    let ok = false
+    for (let i = 0; i < 60; i++) {
+      await sleep(200)
+      ok = await evaluate(
+        `!!document.querySelector('[data-tid="md-viewer"]') && (document.querySelector('.md-body')?.innerText || '').includes('硬换行')`,
+      )
+      if (ok) break
+    }
+    check('打包后的 exe 能打开 TXT（动态 chunk 加载成功）', ok)
+  }
+
+  if (existsSync(EPUB)) {
+    await send('DOM.setFileInputFiles', { files: [EPUB], nodeId: inp.nodeId })
+    let ok = false
+    let imgW = 0
+    for (let i = 0; i < 80; i++) {
+      await sleep(200)
+      const st = JSON.parse(
+        await evaluate(`(() => {
+          const v = document.querySelector('[data-tid="md-viewer"]');
+          const img = document.querySelector('.md-body img');
+          return JSON.stringify({
+            text: (document.querySelector('.md-body')?.innerText || ''),
+            headings: Number(v?.dataset.mdHeadings || 0),
+            img: img ? { w: img.naturalWidth, blob: img.src.startsWith('blob:') } : null,
+          });
+        })()`),
+      )
+      if (st.text.includes('第二章的段落') && st.img?.w > 0) {
+        ok = true
+        imgW = st.img.w
+        break
+      }
+    }
+    check('打包后的 exe 能打开 EPUB（多章合并 + 目录）', ok)
+    check('exe 里 EPUB 的图片（zip → Blob URL）真的画出来了', ok && imgW === 240, `${imgW}px`)
+  }
+
+  if (existsSync(MOBI)) {
+    await send('DOM.setFileInputFiles', { files: [MOBI], nodeId: inp.nodeId })
+    let dlgOk = false
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      dlgOk = await evaluate(`!!document.querySelector('[data-tid="mobi-guide-dialog"]')`)
+      if (dlgOk) break
+    }
+    check('exe 打开 MOBI 弹出转换引导框', dlgOk)
+    if (dlgOk) await evaluate(`document.querySelector('[data-tid="mobi-guide-close"]')?.click()`)
+    await sleep(200)
+  }
+
+  // .azw3 / .azw 走同一条引导
+  for (const [label, f] of [['AZW3', AZW3], ['AZW', AZW]]) {
+    if (!existsSync(f)) continue
+    await send('DOM.setFileInputFiles', { files: [f], nodeId: inp.nodeId })
+    let ok = false
+    for (let i = 0; i < 40; i++) {
+      await sleep(150)
+      ok = await evaluate(`!!document.querySelector('[data-tid="mobi-guide-dialog"]')`)
+      if (ok) break
+    }
+    check(`exe 打开 ${label} 弹出转换引导框`, ok)
+    if (ok) await evaluate(`document.querySelector('[data-tid="mobi-guide-close"]')?.click()`)
+    await sleep(200)
+  }
 }
 
 // ---------------------------------------------------------------- 7d. 绝对路径图片：授权弹窗全流程

@@ -344,6 +344,16 @@ const MAX_PDF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
  */
 const MAX_MD_BYTES: u64 = 16 * 1024 * 1024;
 
+/*
+ * TXT / EPUB 的软上限：32 MiB。
+ *
+ * 和 Markdown 是同一类成本（一次性解析 + 建 DOM）。TXT 下载站的长篇合集常见 5–20 MB；
+ * EPUB 是压缩包，这个上限管的是**包的大小**，解压后的总量上限在 `epubDocument.ts` 里
+ * 另有闸门（64 MiB，防 zip 炸弹）。**MOBI 不在这里**：它不读取字节，只弹转换引导。
+ */
+const MAX_TXT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_EPUB_BYTES: u64 = 32 * 1024 * 1024;
+
 /// 单张本地图片的上限。图片是"引用"不是"文档"，但同样不能没边。
 const MAX_ASSET_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -544,32 +554,63 @@ fn is_markdown_path(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 只收本应用能读的文档：`.pdf` / `.md` / `.markdown`。
+/// 扩展名（小写，不带点）—— 各处闸门共用同一份判定
+fn ext_lower(p: &Path) -> String {
+    p.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn is_txt_path(p: &Path) -> bool {
+    ext_lower(p) == "txt"
+}
+
+fn is_epub_path(p: &Path) -> bool {
+    ext_lower(p) == "epub"
+}
+
+/// 只收本应用能**读取**的文档：`.pdf` / `.md` / `.markdown` / `.txt` / `.epub`。
 ///
 /// ⚠️ 这条闸门的目的是**别让读取命令变成"通用读文件"**：光有路径放行还不够 ——
 ///    用户随手把一个目录加进列表，不应该意味着那个目录里的 `.env` / `.ssh` 也能读。
-///    写入仍然只走 `ensure_pdf_ext`（批注只写回 PDF，Markdown 是只读的）。
+///    写入仍然只走 `ensure_pdf_ext`（批注只写回 PDF，重排文档是只读的）。
+///
+/// ⚠️ **Kindle 私有格式（.mobi / .azw3 / .azw）故意不在这里**：本应用不原生解析，
+///    打开它们只弹「先转成 EPUB」引导，根本不需要读字节（`App.vue` 在读之前就分流了）。
+///    放它们进来等于多开几个没有用途的读口。
 fn ensure_doc_ext(p: &Path) -> Result<(), String> {
-    let is_pdf = p
-        .extension()
-        .map(|e| e.to_string_lossy().eq_ignore_ascii_case("pdf"))
-        .unwrap_or(false);
-    if is_pdf || is_markdown_path(p) {
+    if ext_lower(p) == "pdf" || is_markdown_path(p) || is_txt_path(p) || is_epub_path(p) {
         Ok(())
     } else {
         Err(format!(
-            "只处理 .pdf / .md / .markdown 文件：{}",
+            "只处理 .pdf / .md / .markdown / .txt / .epub 文件：{}",
             p.display()
         ))
     }
 }
 
-/// 按类型取大小上限：PDF 2 GiB，Markdown 16 MiB。
+/// 按类型取大小上限：PDF 2 GiB；Markdown 16 MiB；TXT / EPUB 32 MiB。
 fn ensure_doc_size(p: &Path, len: u64) -> Result<(), String> {
-    let max = if is_markdown_path(p) {
-        MAX_MD_BYTES
+    let (max, label, reason) = if is_markdown_path(p) {
+        (
+            MAX_MD_BYTES,
+            "Markdown",
+            "。这类文件要一次性解析完，太大在低配机上会卡住界面",
+        )
+    } else if is_txt_path(p) {
+        (
+            MAX_TXT_BYTES,
+            "TXT",
+            "。这类文件要一次性解析完，太大在低配机上会卡住界面",
+        )
+    } else if is_epub_path(p) {
+        (
+            MAX_EPUB_BYTES,
+            "EPUB",
+            "。电子书要整体解压后渲染，太大在低配机上会内存吃紧",
+        )
     } else {
-        MAX_PDF_BYTES
+        (MAX_PDF_BYTES, "PDF", "")
     };
     if len <= max {
         return Ok(());
@@ -582,14 +623,10 @@ fn ensure_doc_size(p: &Path, len: u64) -> Result<(), String> {
     Err(format!(
         "文件太大（{} MB），{} 的上限是 {} {}{}",
         len / (1 << 20),
-        if is_markdown_path(p) { "Markdown" } else { "PDF" },
+        label,
         shown,
         unit,
-        if is_markdown_path(p) {
-            "。这类文件要一次性解析完，太大在低配机上会卡住界面"
-        } else {
-            ""
-        }
+        reason
     ))
 }
 
@@ -631,7 +668,7 @@ fn register_picked(picked: Vec<FilePath>, allowed: &Allowed) -> Vec<String> {
     out
 }
 
-/// 弹系统对话框选文档（PDF / Markdown，可多选）。返回**已经登记过的**真实路径。
+/// 弹系统对话框选文档（PDF / Markdown / TXT / EPUB / Kindle 格式，可多选）。返回**已经登记过的**真实路径。
 #[tauri::command]
 async fn pick_documents(
     app: tauri::AppHandle,
@@ -640,10 +677,16 @@ async fn pick_documents(
     let mut dlg = app
         .dialog()
         .file()
-        .set_title("选择 PDF / Markdown")
-        .add_filter("文档（PDF / Markdown）", &["pdf", "md", "markdown"])
+        .set_title("选择文档")
+        .add_filter(
+            "文档（PDF / Markdown / TXT / EPUB / MOBI / AZW3 / AZW）",
+            &["pdf", "md", "markdown", "txt", "epub", "mobi", "azw3", "azw"],
+        )
         .add_filter("PDF", &["pdf"])
-        .add_filter("Markdown", &["md", "markdown"]);
+        .add_filter("Markdown", &["md", "markdown"])
+        .add_filter("纯文本", &["txt"])
+        .add_filter("EPUB", &["epub"])
+        .add_filter("Kindle 格式（MOBI / AZW3 / AZW）", &["mobi", "azw3", "azw"]);
     // 带上父窗口才是"模态于主窗口"的对话框（不加会跑到窗口后面去，像没反应）
     #[cfg(desktop)]
     if let Some(win) = app.get_webview_window("main") {
@@ -682,9 +725,11 @@ struct DirEntry {
  *    几万文件的目录，也只会扫它点开的那一级 —— 这个项目是给低配机做的，
  *    "一次性干大批活"是这类机器最痛的地方（M0 实验已经证明过）。
  *
- * 只返回子目录和本应用能读的文档（.pdf / .md / .markdown），其他文件一律过滤掉 ——
+ * 只返回子目录和本应用能读的文档（.pdf / .md / .markdown / .txt / .epub / .mobi / .azw3 / .azw），其他文件一律过滤掉 ——
  * 混进一堆 docx / 图片只会让列表变噪音。类型判断必须与前端 `documentKind.ts`
  * **完全一致**，否则会出现"能打开但列表里看不见"。
+ * ⚠️ 列表里放行 Kindle 格式（.mobi / .azw3 / .azw）是为了让它们**可见、可点**（点了弹转换引导）；
+ *    读取闸门 `ensure_doc_ext` 不收这些 —— 两者是不同用途的名单，别顺手"统一"。
  */
 #[tauri::command]
 fn list_dir(allowed: State<Allowed>, path: String) -> Result<Vec<DirEntry>, String> {
@@ -709,7 +754,12 @@ fn list_dir(allowed: State<Allowed>, path: String) -> Result<Vec<DirEntry>, Stri
         let lower = name.to_lowercase();
         let is_doc = lower.ends_with(".pdf")
             || lower.ends_with(".md")
-            || lower.ends_with(".markdown");
+            || lower.ends_with(".markdown")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".epub")
+            || lower.ends_with(".mobi")
+            || lower.ends_with(".azw3")
+            || lower.ends_with(".azw");
         if !is_dir && !is_doc {
             continue;
         }
@@ -2026,11 +2076,24 @@ mod tests {
     }
 
     #[test]
-    fn doc_ext_accepts_pdf_and_markdown() {
-        for ok in ["a.pdf", "A.PDF", "b.md", "c.markdown", "D.MarkDown"] {
+    fn doc_ext_accepts_known_document_types() {
+        for ok in [
+            "a.pdf", "A.PDF", "b.md", "c.markdown", "D.MarkDown", "e.txt", "F.TXT", "g.epub",
+            "H.EPUB",
+        ] {
             assert!(ensure_doc_ext(Path::new(ok)).is_ok(), "{ok} 应该放行");
         }
-        for bad in ["a.txt", "b.docx", "c", "d.pdf.bak", "e.html"] {
+        // Kindle 格式（.mobi / .azw3 / .azw）故意不进读取闸门（只弹转换引导，不读字节）；.docx/.html 等仍拒绝
+        for bad in [
+            "b.docx",
+            "c",
+            "d.pdf.bak",
+            "e.html",
+            "f.mobi",
+            "g.azw3",
+            "h.azw",
+            "i.mobi.txt.bak",
+        ] {
             assert!(ensure_doc_ext(Path::new(bad)).is_err(), "{bad} 应该拒绝");
         }
     }
@@ -2047,7 +2110,7 @@ mod tests {
     }
 
     #[test]
-    fn md_size_limit_is_16_mib_pdf_is_2_gib() {
+    fn size_limits_are_per_document_type() {
         let md = Path::new("note.md");
         assert!(ensure_doc_size(md, MAX_MD_BYTES).is_ok());
         assert!(ensure_doc_size(md, MAX_MD_BYTES + 1).is_err());
@@ -2057,6 +2120,14 @@ mod tests {
         // 同样的字节数，对 md 是超限、对 pdf 不是 —— 证明按类型分流
         assert!(ensure_doc_size(Path::new("x.md"), 64 * 1024 * 1024).is_err());
         assert!(ensure_doc_size(Path::new("x.pdf"), 64 * 1024 * 1024).is_ok());
+        // TXT / EPUB 是 32 MiB 一档；同字节数下 16 MiB 的 md 先超限
+        for ext in ["txt", "epub"] {
+            let p = Path::new("x").with_extension(ext);
+            assert!(ensure_doc_size(&p, 32 * 1024 * 1024).is_ok(), "{ext} 32MiB 内放行");
+            assert!(ensure_doc_size(&p, 32 * 1024 * 1024 + 1).is_err(), "{ext} 超 32MiB 拒绝");
+        }
+        assert!(ensure_doc_size(Path::new("x.txt"), 20 * 1024 * 1024).is_ok());
+        assert!(ensure_doc_size(Path::new("x.md"), 20 * 1024 * 1024).is_err());
     }
 
     #[test]

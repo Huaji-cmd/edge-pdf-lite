@@ -887,12 +887,13 @@ try {
 
   // ---------------------------------------------------------------- 8. 不支持的类型
   console.log('\n[8] 不支持的类型要给明确提示')
-  const TXT = join(userDataDir, 'nope.txt')
-  await writeFile(TXT, 'hello\n')
-  await openViaInput(TXT)
+  // 注：.txt 自 M16 起已原生支持（走连续重排通道），这里换成仍不支持的 .docx
+  const DOCX = join(userDataDir, 'nope.docx')
+  await writeFile(DOCX, 'hello\n')
+  await openViaInput(DOCX)
   await sleep(500)
   const errText = await evaluate(`document.querySelector('.err')?.innerText ?? ''`)
-  check('拖/选 .txt 被拒绝并说明支持范围', /只支持 PDF/.test(errText) && /Markdown/.test(errText), errText.slice(0, 60))
+  check('拖/选 .docx 被拒绝并说明支持范围', /只支持/.test(errText) && /Markdown/.test(errText) && /EPUB/.test(errText), errText.slice(0, 60))
 
   // ---------------------------------------------------------------- 9. PDF 回归冒烟
   console.log('\n[9] PDF 通道回归（新分流不能弄坏旧链路）')

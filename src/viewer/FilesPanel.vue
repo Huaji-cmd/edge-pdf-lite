@@ -8,7 +8,7 @@
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
-import { docKindTag } from './documentKind'
+import { docKindTag, OPEN_ACCEPT } from './documentKind'
 import {
   addFiles,
   addFolder,
@@ -436,7 +436,7 @@ const rows = computed(() => {
       ref="fileInput"
       class="hidden-input"
       type="file"
-      accept=".pdf,.md,.markdown,application/pdf,text/markdown"
+      :accept="OPEN_ACCEPT"
       multiple
       @change="onFilesPicked"
     />

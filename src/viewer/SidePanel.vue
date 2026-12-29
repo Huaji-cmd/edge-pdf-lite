@@ -12,6 +12,7 @@ import type { OutlineNode } from './outline'
 import type { PageSize, SidePanelKind } from './types'
 import type { FileNode } from './fileList'
 import type { DocKind } from './documentKind'
+import { isReflowKind } from './documentKind'
 import type { MdHeading } from './markdownDocument'
 import FilesPanel from './FilesPanel.vue'
 import SearchPanel from './SearchPanel.vue'
@@ -78,12 +79,12 @@ const emit = defineEmits<{
       />
 
       <!--
-        目录：按文档类型分两套组件（PDF 书签 / Markdown 标题）。
+        目录：按文档类型分两套组件（PDF 书签 / 重排文档标题·章节）。
         它们的"跳转目标"语义完全不同（页码 + 页内坐标 vs 元素 id），
         合在一个组件里只会在某一侧留下"看起来能用、其实跳错"的分支。
       -->
       <MarkdownOutlinePanel
-        v-else-if="panel === 'outline' && docKind === 'markdown'"
+        v-else-if="panel === 'outline' && isReflowKind(docKind)"
         :headings="mdHeadings"
         :active-id="mdActiveHeadingId"
         @go="(id) => emit('go-heading', id)"

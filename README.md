@@ -7,7 +7,7 @@
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D.svg)](https://vuejs.org/)
 [![pdf.js](https://img.shields.io/badge/pdf.js-6.x-red.svg)](https://mozilla.github.io/pdf.js/)
 
-轻量 **PDF / Markdown 阅读器** + PDF 批注编辑器，面向**低配 Windows**（8 GB 内存那一档）。
+轻量 **PDF / Markdown / TXT / EPUB 阅读器** + PDF 批注编辑器，面向**低配 Windows**（8 GB 内存那一档）。
 
 > **定位**：不比 Edge 差，但**只在必须付的时候付一次**；并且做 Edge 没有的几件事
 > —— 双页并排、阅读位置记忆、批注写回 PDF，以及把 Markdown 笔记并进同一个阅读器
@@ -74,6 +74,17 @@
 
 ## 更新日志
 
+### 未发布 — TXT / EPUB 阅读 + MOBI 引导（2026-12-29）
+
+| 变化 | 说明 |
+|---|---|
+| **能读 TXT / EPUB 了** | 和 Markdown 共用同一条**连续重排阅读通道**：字号缩放重排、标题/章节大纲、Ctrl+F 页内查找、阅读位置记忆、主题切换全都一样；**只读**（不批注、不写回） |
+| **TXT** | 自动识别编码（UTF-8 / UTF-16 BOM / **GB18030（GBK）**）；合并硬换行；「第 X 章 / 回 / 节 / 序章 / 番外…」短行自动当章节进大纲 |
+| **EPUB** | EPUB2 / EPUB3 都读：zip 解包 → 按 spine 合并全章 → DOMPurify 净化 → 图片从 zip 解出（Blob URL，不联网）→ nav / NCX 目录。**书内 CSS 一律丢弃**，用应用自己的排版。带 DRM 的 EPUB 会明确拒绝（不提供解密） |
+| **MOBI / AZW3 / AZW** | 不原生解析（Kindle 私有容器，不划算）：打开 `.mobi` / `.azw3` / `.azw` 弹引导框，给出用 Calibre 转 EPUB 的步骤 ← 转完拖回本应用就能读 |
+| **按需加载** | TXT / EPUB 解析器各自是独立 chunk（EPUB 含 fflate，约 9 KB），**只读 PDF 的用户一个字节都不多付**；没有插件下载机制，CSP 与安全模型不变 |
+| **闸门同步** | 文件列表 / 对话框 / 拖放都认 `.txt` `.epub` `.mobi` `.azw3` `.azw`；读取闸门只放行 pdf / md / markdown / txt / epub（Kindle 格式不读字节，只弹引导）；TXT / EPUB 单个文件上限 32 MiB，EPUB 解压后总量上限 64 MiB |
+
 ### `v2.0.0` — 多格式阅读：PDF + Markdown（2026-11-06）
 
 | 变化 | 说明 |
@@ -86,7 +97,7 @@
 | **安全基线** | 原始 HTML 一律转义、再经 DOMPurify；链接只允许 http / https / mailto；外链交给系统浏览器 |
 | **应用内转 PDF** | 桌面版工具栏「转 PDF 后批注」**一键转换**：选保存位置 → 生成 PDF → 自动打开批注。渲染用的是应用自己的管线（预览看到什么 PDF 就是什么，公式/代码高亮/本地图片都在），打印引擎是系统自带的 Edge 无头模式 —— **零安装依赖**。浏览器版仍给出外部工具引导 |
 | **数学公式** | `$...$` 行内 / `$$...$$` 块级，KaTeX **按需加载**（没有公式的文档一个字节不多付）。定界规则是**自己写的**（不用 texmath）—— 行内代码里的 `$VAR`、货币 `$5`、转义 `\$` 都不会误判成公式 |
-| **代码高亮 + 文件徽标** | 代码块按语言着色（颜色全部映射主题变量，日间/夜间都对）；highlight.js 是**动态加载**的 —— 没有代码块的文档一个字节都不多付。文件列表和搜索结果里，通用文件图标被 **PDF / MD 徽标**替代（文件名反而更宽） |
+| **代码高亮 + 文件徽标** | 代码块按语言着色（颜色全部映射主题变量，日间/夜间都对）；highlight.js 是**动态加载**的 —— 没有代码块的文档一个字节都不多付。文件列表和搜索结果里，通用文件图标被 **PDF / MD / TXT / EPUB / MOBI 徽标**替代（文件名反而更宽） |
 | **页内查找（Ctrl+F）** | Markdown 和 PDF **都支持**（共用同一个查找条）：全部匹配浅黄底、当前项橙色，Enter / Shift+Enter 逐个跳，Esc 关闭。Markdown 用 CSS Custom Highlight API（不往正文插标记，缩放重排不乱）；PDF 全文档搜索、跨页跳转（页码与视口自洽）、缩放后高亮自动重打 |
 
 PDF 的批注、写回、单双页、缩略图、保存全部保持原行为（回归测试覆盖）。
@@ -173,6 +184,9 @@ PDF 的批注、写回、单双页、缩略图、保存全部保持原行为（�
 |---|---|
 | **阅读** | 单页 / 双页并排、按行翻页、缩略图、PDF 书签跳转、**Ctrl+F 页内查找**（全文档、大小写不敏感、跨页跳转，高亮画在文本层里像素级准） |
 | **Markdown** | `.md` / `.markdown` 只读渲染（GFM：表格、任务列表、删除线、自动链接）；连续滚动 + 字号缩放（75%–250%）；标题大纲；**Ctrl+F 页内查找**；**代码高亮**（标了语言的块，highlight.js 按需加载）；**数学公式**（`$...$` / `$$...$$`，KaTeX 按需加载）；记住缩放与位置；本地图片：桌面端直接显示，浏览器版**点占位授权文件夹**后显示（File System Access） |
+| **TXT** | `.txt` 只读：**自动识别编码**（UTF-8 / UTF-16 BOM / GB18030(GBK)）；硬换行合并成段落；章节行自动进大纲；与 Markdown 共用缩放 / 查找 / 位置记忆（解析器**按需加载**） |
+| **EPUB** | `.epub` 只读（EPUB2 / EPUB3）：按 spine 合并全章、图片从 zip 解出（Blob URL）、nav / NCX 大纲、安全净化；书内 CSS 丢弃，用应用排版；解析器 + fflate **按需加载**；带 DRM 的明确拒绝 |
+| **MOBI / AZW3 / AZW** | 不原生解析：打开时弹**引导框**（Calibre 图形界面 / 命令行步骤、Windows 常见安装位置 `C:\Program Files\Calibre2\ebook-convert.exe`、安装引导 + 防钓鱼提示；「打开官网下载页」按钮用**固定的官方地址**走系统浏览器打开）+ 复制路径 / 打开文件夹；转完的 EPUB 拖回来直接读 |
 | **缩放** | 滚轮、适配宽度 / 整页、双指捏合（触屏） |
 | **位置记忆** | 按文档内容指纹记住"看到第几页、多少缩放"，换台机器也认 |
 | **打开记忆** | 桌面端还会记住**上次看的是哪一篇**，重开应用自动打开它（路径失效就退回欢迎页并提示） |
@@ -252,9 +266,11 @@ npm run tauri -- build      # 含 MSI + NSIS 安装包
 
 ```bash
 npm run dev | build | serve:dist     # 开发 / 构建 / 生产对照
-npm test                             # 九套浏览器端回归（含 CSP 与 Markdown）
+npm test                             # 十一套浏览器端回归（含 CSP、Markdown 与电子书）
 npm run test:csp                     # 只跑 CSP 那条（策略没被放宽 + 0 违规）
 npm run test:md                      # 只跑 Markdown 阅读通道（渲染 / 缩放 / 大纲 / 安全）
+npm run test:ebooks                  # 只跑 TXT / EPUB / MOBI 引导（渲染 / 编码 / 安全 / DRM）
+npm run testdata:ebooks              # 生成电子书测试语料（txt / epub / mobi 样本）
 npm run testdata:md                  # 生成 Markdown 测试语料（含 2 MB 大文件与本地图片）
 npm run test:exe                     # 打包后 exe 的端到端验证（60 项）
 npm run test:exe:heal                # 专测 WebView2 profile 自愈（17 项）
@@ -301,6 +317,11 @@ npm run edge:shot <pdf> [页码]       # 用 Edge 内置查看器（PDFium）截
 | **会改文件属性** | 覆盖保存到**只读**文件时，会先取消它的只读属性（否则写不进去）——提示里会明说，`.bak` 已经先留好了 |
 | **位置记忆** | 按内容指纹存，同一份文件改名 / 移动都认；但文件被大改后指纹变化会丢失记忆 |
 | **Markdown 不能批注** | 这是刻意的产品边界：只读、不写回、不支持划词高亮。要批注请先用外部工具（Typora / VS Code 扩展 / Pandoc）转成 PDF，再把 PDF 拖回来 |
+| **TXT / EPUB 也不能批注** | 与 Markdown 同一条只读通道；「转 PDF 后批注」按钮目前只对 Markdown 提供 |
+| **EPUB 不还原作者排版** | 书内 CSS 一律丢弃（CSP 不允许内联样式，且书内样式是不可信内容），保留语义标签 + 应用统一排版 |
+| **TXT 换行合并是启发式的** | 空行或行首缩进才算段落；没有空行也没有缩进、全是短行的纯文本（如诗）会被并成一段 |
+| **不能直接读 MOBI / AZW3 / AZW** | 只给转换引导（Calibre → EPUB）；带 DRM 的 MOBI / AZW3 / AZW 转不了，本应用也不提供解密 |
+| **带 DRM 的 EPUB 打不开** | 检测到非字体混淆的加密就直接拒绝并说明原因 |
 | **Markdown 没有页的概念** | 不显示页码、单双页、缩略图；也不做数学公式、Mermaid（都列在后续） |
 | **公式定界的已知边界** | 行内公式不跨行；同一行里"未配对 `$` + 行内代码反引号"混排时，配对可能越界（保守拒绝更可预测）；`\(...\)` 定界符不支持（只认 `$`） |
 | **代码块不标语言就不高亮** | 高亮只认标了语言（如 ```` ```ts ```` 围栏）的块 —— 自动猜语言是纯 CPU 消耗，长代码在低配机上能卡出感知，还常猜错。没标的保持等宽纯文本 |
@@ -379,6 +400,9 @@ exe **没有做代码签名**（签名证书要花钱，这是个人项目），
 | PDF 写回 | **pdf-lib**（`@cantoo/pdf-lib` 分支，支持增量更新）+ **fontkit**（中文字体子集化） |
 | Markdown 转 PDF | 自包含打印 HTML（公式/高亮静态化、KaTeX 字体 base64 内嵌）+ **系统 Edge 无头打印**（`--print-to-pdf`，独立 user-data-dir）—— 不引入 Pandoc 及其数百 MB 的 PDF 引擎 |
 | Markdown | **markdown-it**（`html:false`，只开 GFM 基础语法）+ **DOMPurify**（产物再净化一遍）+ 自己写的链接/图片重写 |
+| EPUB | **fflate**（zip 解压，**动态加载**，只打开 EPUB 时才拉）+ 同一份 DOMPurify 白名单；XHTML 经 DOMParser 合并后再净化 |
+| TXT | 无第三方依赖：`TextDecoder`（UTF-8 / UTF-16 / GB18030）+ 自写分段 / 章节识别（同样**动态加载**） |
+| MOBI / AZW3 / AZW 引导 | 不解析，纯 UI（Calibre 转换步骤 + 路径辅助 + 官网下载入口） |
 | 代码高亮 | **highlight.js**（`lib/common`，约 35 种常用语言；**动态 import**，只有文档里出现标了语言的代码块才加载） |
 | 测试 | 零框架：Node 22 内置 WebSocket + **CDP** 驱动真实浏览器 / WebView2 |
 
@@ -394,7 +418,7 @@ exe **没有做代码签名**（签名证书要花钱，这是个人项目），
   比如判"批注写进去了"用的是 pdf-lib 直查 `/Annots` 且要求**恰好 +1**
   （测试样本本来就带 113 条批注，写成"大于 0"的话 writer 一行不写也照样绿）。
 - 新判据一律做**变异测试**：把修复注回去，确认测试真的变红，再还原。
-- `npm test` **十套**（含 Markdown 通道与 PDF 查找）；`npm run test:exe` **133** 项（含打包后桌面端专有能力）；
+- `npm test` **十一套**（含 Markdown / 电子书通道与 PDF 查找）；`npm run test:exe` **133** 项（含打包后桌面端专有能力）；
   `npm run test:exe:heal` 另测 profile 自愈与单实例。
 - Rust 侧另有 **10 项单元测试**（`cd src-tauri && cargo test`），只测纯逻辑：
   图片相对路径的越界拒绝、扩展名白名单、PDF / Markdown 的大小闸门、

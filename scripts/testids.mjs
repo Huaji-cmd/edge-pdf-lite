@@ -98,6 +98,13 @@ export const TID = {
   mdFindPrev: 'md-find-prev',
   mdFindNext: 'md-find-next',
   mdFindClose: 'md-find-close',
+
+  // ---------------------------------------------------------------- MOBI 引导
+  // （MOBI 不原生解析，打开时只弹「先转 EPUB」的引导框）
+  mobiGuide: 'mobi-guide-dialog',
+  mobiGuideCopy: 'mobi-guide-copy',
+  mobiGuideReveal: 'mobi-guide-reveal',
+  mobiGuideClose: 'mobi-guide-close',
 }
 
 /**

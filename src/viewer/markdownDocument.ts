@@ -18,6 +18,8 @@ import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
 import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs'
 import taskLists from 'markdown-it-task-lists'
 import DOMPurify from 'dompurify'
+import { SANITIZE } from './docSanitize'
+import { fingerprintOf } from './docFingerprint'
 
 export interface MdHeading {
   /** 稳定 id（GitHub 风格 slug + 重名序号），同时写进 DOM 的 `id` */
@@ -171,34 +173,11 @@ const md = new MarkdownIt({
    *    FORBID_ATTR 的 style 剥掉排版。这是有意的管线设计，不是疏漏。
    */
 
-/** DOMPurify 的配置：只做"标签/属性"这一层，URL 由下面的规则单独管 */
-const SANITIZE = {
-  FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'svg', 'math'],
-  // `style` 属性可以拿来盖住整个界面（position:fixed + opacity:0），必须去掉；
-  // `srcset` 是浏览器自己挑 URL 的入口，也要去掉
-  FORBID_ATTR: ['style', 'srcset', 'formaction', 'action'],
-  ALLOW_DATA_ATTR: true,
-  /*
-   * 🔴 默认的 URI 白名单只认 http/https/mailto/ftp 等协议 —— **盘符绝对路径
-   *    会被整条剥掉**，src 变空 → 分类成"图片地址是空的"，
-   *    用户看到的提示完全误导（真实用户就这么踩的）。
-   *
-   * 追加两条放行（危险协议仍然进不来）：
-   *   · `[a-z]:(?:[/\\]|%5c)` —— 单字母 + 冒号的盘符形态。⚠️ 冒号后除了斜杠
-   *     还要接受 **%5c**：markdown-it 会把目的地里的 `\` 编码成 %5C
-   *     （`D:\图\x.png` → `D:%5C图%5Cx.png`，冒号后跟的是 `%` 不是斜杠），
-   *     不认 %5c 的话反斜杠路径全被剥掉（真实用户踩的就是这个）。
-   *     `javascript:`/`data:` 冒号前有多个字母，撞不上这条；`file:` 的
-   *     协议判断仍在 classifyImg。
-   *   · `data:` —— 只为 `<img>` 的内联图；`<a href="data:...">` 会在
-   *     upgradeDom 的链接重写里被移除（只留 http/https/mailto），不构成执行面。
-   *
-   * 最终的放行 / 拒绝决策仍然全部在 classifyImg + 链接重写里，这里只是
-   * "别让净化器把我们要分类的原料扔掉"。
-   */
-  ALLOWED_URI_REGEXP:
-    /^(?:(?:https?|mailto|ftp|tel|callto|sms|cid|xmpp|data):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$)|[a-z]:(?:[/\\]|%5c))/i,
-}
+/*
+ * DOMPurify 的配置在 `docSanitize.ts` —— 与 EPUB 通道共用同一份白名单
+ * （FORBID_TAGS / FORBID_ATTR / ALLOWED_URI_REGEXP 的逐条理由见那里）。
+ * URL 的最终放行 / 拒绝仍在本文件的 `classifyImg` + 链接重写里。
+ */
 
 /** GitHub 风格的标题 slug：小写、去标点、空格转连字符；中文原样保留 */
 function slugify(text: string): string {
@@ -396,40 +375,6 @@ function upgradeDom(box: HTMLElement): MdHeading[] {
   }
 
   return headings
-}
-
-/** 32 位 FNV-1a（指纹的兜底方案：没有 `crypto.subtle` 的环境用） */
-function fnv1a(bytes: Uint8Array): string {
-  let h = 0x811c9dc5
-  // 抽样到最多 64 KB：指纹只用来区分文档，不需要密码学强度，也不该为它多扫一遍 16 MB
-  const step = Math.max(1, Math.floor(bytes.length / 65536))
-  for (let i = 0; i < bytes.length; i += step) {
-    h ^= bytes[i]!
-    h = Math.imul(h, 0x01000193) >>> 0
-  }
-  return `${h.toString(16)}-${bytes.length.toString(16)}`
-}
-
-/**
- * 内容指纹。用 SHA-256 的前 16 字节（与 PDF 用 pdf.js 的指纹同一个用途：
- * 改文件名、换目录，阅读位置照样认得出来）。
- */
-async function fingerprintOf(bytes: Uint8Array): Promise<string> {
-  try {
-    const subtle = globalThis.crypto?.subtle
-    if (subtle) {
-      // 只切一份 ArrayBuffer 视图，不复制整份字节
-      const view = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-      const digest = await subtle.digest('SHA-256', view as ArrayBuffer)
-      return [...new Uint8Array(digest)]
-        .slice(0, 16)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-    }
-  } catch {
-    /* 非安全上下文 / 老 WebView：走下面的兜底 */
-  }
-  return fnv1a(bytes)
 }
 
 export class MarkdownDocument {

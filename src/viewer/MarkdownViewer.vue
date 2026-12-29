@@ -1,11 +1,17 @@
 <script setup lang="ts">
 /**
- * Markdown 只读阅读器。
+ * 连续重排阅读器 —— Markdown / TXT / EPUB 共用。
  *
  * ## 它**不是** PdfViewer 的兄弟
  * PdfViewer 是"页式版面 + canvas + 文本层 + 批注层"，2900 行；
  * 这里是"一列会重排的文字"。两者唯一的共同点是"能滚动、能缩放"——
  * 那点共性不值得抽一层抽象，硬抽会把 PDF 的页式假设带进来（页码、单双页、页高缓存…）。
+ *
+ * ## 为什么三种格式共用一个组件
+ * 三种解析器（markdown-it / 纯文本分段 / zip 解包）各不相同，但产物都是
+ * `ReflowDocument`：**一段净化好的 HTML + 目录**。滚动、字号缩放、大纲、查找、
+ * 位置记忆、主题全部只写一份 —— 组件只认这个契约，不认识具体格式。
+ * （文件名保留 MarkdownViewer 是历史原因，测试也认 `[data-tid="md-viewer"]`。）
  *
  * ## 缩放是**字号缩放并重排**
  * 改的是根字号（`--md-fs`），所有间距用 `em` 跟着走；正文按版心宽度重新断行，
@@ -16,7 +22,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import FindBar from './FindBar.vue'
 import ImageAllowDialog from './ImageAllowDialog.vue'
 import { mdImgBlockedText } from './markdownDocument'
-import type { MdImgReason, MarkdownDocument } from './markdownDocument'
+import type { MdImgReason } from './markdownDocument'
+import type { ReflowDocument } from './reflowDoc'
 import { anchorOf, clampMdScale } from './mdReadingState'
 import type { MdReadingState } from './mdReadingState'
 import { IS_TAURI } from '@/platform'
@@ -29,7 +36,8 @@ import {
 } from './mdBrowserAssets'
 
 const props = defineProps<{
-  doc: MarkdownDocument
+  /** 任意一种重排文档（Markdown / TXT / EPUB） */
+  doc: ReflowDocument
   /** 1 = 100%（正文 16px） */
   scale: number
 }>()
@@ -1099,6 +1107,13 @@ onBeforeUnmount(() => {
   /* 内容里的表格 / 代码块靠这个限制宽度，超出时自己滚 */
   min-width: 0;
   overflow-wrap: break-word;
+}
+
+/* EPUB：每章（zip 里一个 XHTML 文件）是独立的 <section>，章节之间给一条分隔 */
+.md-body :deep(section.epub-sec + section.epub-sec) {
+  margin-top: 2em;
+  padding-top: 1.2em;
+  border-top: 1px solid var(--line);
 }
 
 .md-foot {

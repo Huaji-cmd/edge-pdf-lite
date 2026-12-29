@@ -5,15 +5,23 @@ import PdfViewer from './viewer/PdfViewer.vue'
 import { MarkdownDocument } from './viewer/markdownDocument'
 import type { MdHeading } from './viewer/markdownDocument'
 import MarkdownViewer from './viewer/MarkdownViewer.vue'
+import type { ReflowDocument } from './viewer/reflowDoc'
 import { buildPrintHtml } from './viewer/mdPrint'
 import ConvertGuideDialog from './viewer/ConvertGuideDialog.vue'
+import MobiGuideDialog from './viewer/MobiGuideDialog.vue'
 import ViewerToolbar from './viewer/ViewerToolbar.vue'
 import SidePanel from './viewer/SidePanel.vue'
 import TitleBar from './viewer/TitleBar.vue'
 import Icon from './viewer/Icon.vue'
 import { initTheme, resolveSaveDir, settings } from './viewer/settings'
-import { docKindOf, MD_MAX_BYTES, OPEN_ACCEPT, UNSUPPORTED_HINT } from './viewer/documentKind'
-import type { DocKind } from './viewer/documentKind'
+import {
+  docKindOf,
+  isReflowKind,
+  maxBytesOf,
+  OPEN_ACCEPT,
+  UNSUPPORTED_HINT,
+} from './viewer/documentKind'
+import type { DocKind, ReflowKind } from './viewer/documentKind'
 import {
   loadMdReadingState,
   saveMdReadingState,
@@ -65,8 +73,16 @@ const doc = shallowRef<PdfDocument | null>(null)
  * 并列的好处是：PDF 的代码路径**一行都不用动**，出问题时边界很清楚。
  */
 const docKind = ref<DocKind | null>(null)
-const mdDoc = shallowRef<MarkdownDocument | null>(null)
-/** Markdown 的字号缩放（1 = 100%）。与 PDF 的 `scale` 分开，语义不同、区间不同 */
+/**
+ * 连续重排通道的当前文档 —— **Markdown / TXT / EPUB 三种共用**。
+ *
+ * 三种解析器各写各的（`MarkdownDocument` / `TxtDocument` / `EpubDocument`），
+ * 产物都是 `ReflowDocument`（html + headings + fingerprint）。这里刻意不按格式分开存：
+ * 后面那一整串状态（缩放、大纲高亮、位置记忆、查找、键盘滚动）对三者完全一样，
+ * 分成三套只会把同一段逻辑抄三遍。名字里的 `md` 是历史遗留，测试钩子也认它。
+ */
+const mdDoc = shallowRef<ReflowDocument | null>(null)
+/** 重排文档的字号缩放（1 = 100%）。与 PDF 的 `scale` 分开，语义不同、区间不同 */
 const mdScale = ref(1)
 /** 当前所在标题（大纲高亮） */
 const mdActiveHeading = ref<string | null>(null)
@@ -83,6 +99,18 @@ const mdOpenSeq = ref(0)
 const mdHeadings = computed<readonly MdHeading[]>(() => mdDoc.value?.headings ?? [])
 /** 「转 PDF 后批注」说明框 */
 const showConvertGuide = ref(false)
+/** Kindle 格式（MOBI / AZW3 / AZW）的「先转成 EPUB」引导框（文件名 + 真实路径；null = 不显示） */
+const mobiGuide = ref<{ name: string; path: string } | null>(null)
+
+/**
+ * 打开 Kindle 私有格式（.mobi / .azw3 / .azw）—— **不解析**，只弹转换引导。
+ *
+ * 这些是 Amazon 的私有容器（MOBI6 / KF8 等），自己解不划算；
+ * 交给本机 Calibre 转成 EPUB 再回来（EPUB 通道已经能吃）。详见 docs/M16。
+ */
+function showMobiGuide(name: string, path = ''): void {
+  mobiGuide.value = { name, path }
+}
 
 const fileName = ref('')
 const scale = ref(1.5)
@@ -580,12 +608,13 @@ watch([page, scale, mode, spreadOffset], scheduleSave)
 // ---------------------------------------------------------------- 打开文件
 
 /**
- * 打开任何一个**本应用支持**的文档（PDF / Markdown）。
+ * 打开任何一个**本应用支持**的文档（PDF / Markdown / TXT / EPUB / Kindle 格式引导）。
  *
- * 这里是唯一的分流点：按扩展名决定走 PDF 还是 Markdown。
- * 两个分支各自维护自己的会话状态，**不共享**页码/缩放/批注。
+ * 这里是唯一的分流点：按扩展名决定走页式 PDF、连续重排通道，还是 Kindle 格式的转换引导。
+ * 各分支各自维护自己的会话状态，**不共享**页码/缩放/批注。
  *
- * @returns 真的打开了返回 true；用户取消（未保存确认框点了取消）或失败返回 false
+ * @returns 真的打开了返回 true；用户取消（未保存确认框点了取消）、失败，
+ *          或 `.mobi` / `.azw3` / `.azw` 只是弹了引导框时返回 false
  *          —— 文件列表要靠这个决定要不要把高亮切过去，不然"点了取消但列表已跳走"
  */
 async function openDocument(bytes: Uint8Array, name: string, path = ''): Promise<boolean> {
@@ -594,13 +623,18 @@ async function openDocument(bytes: Uint8Array, name: string, path = ''): Promise
     errorText.value = UNSUPPORTED_HINT
     return false
   }
+  // Kindle 格式不读取内容（打开的是引导框，不是文档）：没有"换文档丢批注"的问题，也不该弹那个确认
+  if (kind === 'mobi') {
+    showMobiGuide(name, path)
+    return false
+  }
 
   /*
    * 换文档会**清空整个批注 store**（批注按文档归属，不能跨文件漂）。
    * 这一步浏览器不会卸载页面，所以 `beforeunload` 拦不到 —— 必须自己问一句。
    *
-   * ⚠️ 判定放在分流**之前**：从"有未保存批注的 PDF"切到 Markdown，同样会丢掉这些批注，
-   *    不能因为"Markdown 没有批注"就跳过这一问。
+   * ⚠️ 判定放在分流**之前**：从"有未保存批注的 PDF"切到 Markdown/TXT/EPUB，同样会丢掉这些批注，
+   *    不能因为"重排文档没有批注"就跳过这一问。
    */
   if (
     unsaved.value &&
@@ -613,7 +647,7 @@ async function openDocument(bytes: Uint8Array, name: string, path = ''): Promise
     return false
   }
 
-  if (kind === 'markdown') return openMarkdown(bytes, name, path)
+  if (isReflowKind(kind)) return openReflow(kind, bytes, name, path)
   return openPdf(bytes, name)
 }
 
@@ -657,38 +691,58 @@ async function openPdf(bytes: Uint8Array, name: string): Promise<boolean> {
 }
 
 /**
- * 打开一份 Markdown（只读）。
+ * 打开一份连续重排文档（Markdown / TXT / EPUB，只读）。
+ *
+ * 三种解析器**按需动态 import**：TXT 的编码/分段、EPUB 的解包 + fflate 都不进首屏 bundle
+ * —— 只读 PDF 的用户一个字节不多付（KaTeX / highlight.js 同一套纪律）。
+ * Markdown 仍是静态 import（v2.0 起就在主包里，动了只会平白引入回归）。
  *
  * 与 PDF 分支的差别不只是"渲染方式"：这里**必须**把 PDF 会话整个拆掉 ——
  * 批注计数、未保存标记、页码、缩略图尺寸都还挂在 `doc` 上，留着就会出现
- * "Markdown 页面上显示着一个未保存批注徽标"这种鬼东西。
+ * "重排文档页面上显示着一个未保存批注徽标"这种鬼东西。
  */
-async function openMarkdown(bytes: Uint8Array, name: string, path: string): Promise<boolean> {
+async function openReflow(
+  kind: ReflowKind,
+  bytes: Uint8Array,
+  name: string,
+  path: string,
+): Promise<boolean> {
   /*
    * 大小闸门（前端这一层是给**拖进来的 File** 用的：它没有真实路径，
    * 到不了 Rust 的 stat 闸门）。桌面端从列表打开时 Rust 已经拦过一遍，
    * 这里再拦一次不亏 —— 两道闸门的存在意义就是"任一道坏了还有另一道"。
    */
-  if (bytes.length > MD_MAX_BYTES) {
-    errorText.value = `这个 Markdown 有 ${(bytes.length / (1 << 20)).toFixed(1)} MB，超过 ${
-      MD_MAX_BYTES / (1 << 20)
-    } MB 上限。这类文件要一次性解析完，太大在低配机上会卡住界面。`
+  const max = maxBytesOf(kind)
+  if (bytes.length > max) {
+    const mb = (n: number): string => (n / (1 << 20)).toFixed(n >= 10 * (1 << 20) ? 0 : 1)
+    const label = kind === 'markdown' ? 'Markdown' : kind === 'txt' ? 'TXT' : 'EPUB'
+    errorText.value = `这个 ${label} 有 ${mb(bytes.length)} MB，超过 ${mb(max)} MB 上限。这类文件要一次性解析完，太大在低配机上会卡住界面。`
     return false
   }
 
   errorText.value = ''
   currentSourcePath.value = ''
-  busyLabel.value = '正在解析 Markdown…'
+  busyLabel.value =
+    kind === 'markdown' ? '正在解析 Markdown…' : kind === 'txt' ? '正在解析 TXT…' : '正在解压 EPUB…'
   busy.value = true
   try {
-    const next = await MarkdownDocument.open(bytes, name, path)
+    let next: ReflowDocument
+    if (kind === 'markdown') {
+      next = await MarkdownDocument.open(bytes, name, path)
+    } else if (kind === 'txt') {
+      const m = await import('./viewer/txtDocument')
+      next = await m.TxtDocument.open(bytes, name, path)
+    } else {
+      const m = await import('./viewer/epubDocument')
+      next = await m.EpubDocument.open(bytes, name, path)
+    }
     const prevPdf = doc.value
     const prevMd = mdDoc.value
 
     flushSave()
     flushMdSave()
 
-    // 先把 PDF 会话完全关掉，再换 Markdown —— 顺序反了会有一帧"两个文档都在"
+    // 先把 PDF 会话完全关掉，再换重排文档 —— 顺序反了会有一帧"两个文档都在"
     doc.value = null
     pageSizes.value = null
     outline.value = []
@@ -696,7 +750,7 @@ async function openMarkdown(bytes: Uint8Array, name: string, path: string): Prom
 
     /*
      * 🔴 缩放必须在**挂载之前**就设成上次的值。
-     *    挂载后再改会触发 MarkdownViewer 里"改字号保住锚点"的 watch，
+     *    挂载后再改会触发阅读器里"改字号保住锚点"的 watch，
      *    而那一刻组件刚建好、锚点还是文档开头 —— 两边会抢同一个滚动位置。
      *    先把初值摆对，`onMdReady` 就只需要恢复"位置"这一件事。
      */
@@ -711,7 +765,7 @@ async function openMarkdown(bytes: Uint8Array, name: string, path: string): Prom
 
     mdDoc.value = next
     mdOpenSeq.value++
-    docKind.value = 'markdown'
+    docKind.value = kind
     fileName.value = name
     mdActiveHeading.value = null
     page.value = 1
@@ -720,7 +774,7 @@ async function openMarkdown(bytes: Uint8Array, name: string, path: string): Prom
     annotCount.value = 0
     unsaved.value = false
 
-    // 缩略图面板对 Markdown 不存在：停在那一页会是一片空白
+    // 缩略图面板对重排文档不存在：停在那一页会是一片空白
     if (panel.value === 'thumbs') panel.value = 'outline'
 
     if (prevPdf) void prevPdf.close()
@@ -802,6 +856,15 @@ async function openFromList(node: FileNode): Promise<void> {
     showToast(`《${node.name}》已经不在原来的位置了`)
     return
   }
+  /*
+   * Kindle 格式（.mobi / .azw3 / .azw）只弹转换引导，**还没到这里去读字节**：
+   * Rust 的读取闸门不收它们（没东西可读），先读的话会得到一个"只处理…"的报错，
+   * 而不是引导框 —— 而且白白把整本书读进内存。
+   */
+  if (docKindOf(node.name) === 'mobi') {
+    showMobiGuide(node.name, node.path ?? '')
+    return
+  }
   let bytes: Uint8Array
   try {
     bytes = await readDocBytes(node)
@@ -839,7 +902,8 @@ function onConvertRequest(): void {
  * 转完**直接打开**转出的 PDF：转 PDF 的唯一目的是批注，别让用户再找一遍文件。
  */
 async function convertCurrentMd(): Promise<void> {
-  const d = mdDoc.value
+  if (docKind.value !== 'markdown') return
+  const d = mdDoc.value as MarkdownDocument | null
   if (!d) return
   busyLabel.value = '正在生成 PDF…'
   busy.value = true
@@ -871,7 +935,10 @@ function buildPrintHtmlFor(d: MarkdownDocument): Promise<string> {
 // （保存对话框是原生模态、CDP 点不了，所以全链路在测试里只跳过这一环）
 if (IS_TAURI) {
   ;(globalThis as unknown as Record<string, unknown>).__eplMdPrint = {
-    buildHtml: () => (mdDoc.value ? buildPrintHtmlFor(mdDoc.value) : Promise.resolve('')),
+    buildHtml: () =>
+      docKind.value === 'markdown' && mdDoc.value
+        ? buildPrintHtmlFor(mdDoc.value as MarkdownDocument)
+        : Promise.resolve(''),
     /** 测试用：按路径打开文档 —— 等价于从列表点开，免去"塞列表/reload/展开"的 UI 铺垫 */
     open: async (path: string) => {
       const { readBytesByPath } = await import('./viewer/fileList')
@@ -937,6 +1004,11 @@ async function onPickFile(e: Event): Promise<void> {
   const f = input.files?.[0]
   input.value = ''
   if (!f) return
+  // Kindle 格式只弹引导框 —— 不必先把整本书读进内存
+  if (docKindOf(f.name) === 'mobi') {
+    showMobiGuide(f.name)
+    return
+  }
   await openDocument(new Uint8Array(await f.arrayBuffer()), f.name)
 }
 
@@ -950,8 +1022,13 @@ function onDrop(e: DragEvent): void {
    * 以前这里写的是 `/\.pdf$/i`，加格式时最容易漏的就是它 ——
    * 症状是"从文件夹点得开，拖进来却说不支持"。
    */
-  if (!docKindOf(f.name)) {
+  const kind = docKindOf(f.name)
+  if (!kind) {
     errorText.value = UNSUPPORTED_HINT
+    return
+  }
+  if (kind === 'mobi') {
+    showMobiGuide(f.name)
     return
   }
   void f.arrayBuffer().then((b) => openDocument(new Uint8Array(b), f.name))
@@ -1069,7 +1146,7 @@ async function syncMaximized(): Promise<void> {
  *    "从 150% 的 PDF 切到 Markdown"时正文直接变成 24px 起。
  */
 function setScale(s: number): void {
-  if (docKind.value === 'markdown') {
+  if (isReflowKind(docKind.value)) {
     mdScale.value = clampMdScale(s)
     return
   }
@@ -1372,15 +1449,16 @@ function onKeydown(e: KeyboardEvent): void {
   if (!doc.value && !mdDoc.value) return
 
   const ctrl = e.ctrlKey || e.metaKey
-  const isMd = docKind.value === 'markdown'
-  const curScale = isMd ? mdScale.value : scale.value
+  // 连续重排文档（Markdown / TXT / EPUB）走同一套键盘：查找、滚动、缩放
+  const isReflow = isReflowKind(docKind.value)
+  const curScale = isReflow ? mdScale.value : scale.value
   /*
-   * Ctrl+F：只对 Markdown 生效（PDF 的页内查找是另一条链路，本期没做）。
+   * Ctrl+F：重排文档用同一套页内查找（Highlight API）；PDF 是另一条链路。
    * ⚠️ 必须 preventDefault：否则 WebView2 / 浏览器会自己弹原生查找条，
    *    那东西和我们的阅读区各管各的，用户会以为"搜不到"。
    */
   if (ctrl && (e.key === 'f' || e.key === 'F')) {
-    if (isMd) {
+    if (isReflow) {
       e.preventDefault()
       mdViewerRef.value?.toggleFind()
     } else if (docKind.value === 'pdf' && viewerRef.value) {
@@ -1398,11 +1476,11 @@ function onKeydown(e: KeyboardEvent): void {
   } else if (ctrl && e.key === '0') {
     e.preventDefault()
     setScale(1)
-  } else if (isMd) {
+  } else if (isReflow) {
     /*
-     * Markdown 只保留**滚动**相关的键位。
+     * 重排文档只保留**滚动**相关的键位。
      *
-     * ⚠️ 撤销/重做/删除/翻页在 Markdown 下必须**什么都不做**，不能"顺手沿用 PDF 的分支"：
+     * ⚠️ 撤销/重做/删除/翻页在重排文档下必须**什么都不做**，不能"顺手沿用 PDF 的分支"：
      *    那些分支最终会调到 `viewerRef`（PDF 组件），而它此刻是 null ——
      *    看起来没反应，实际是"按了键、被吃掉了"，跟"没这个功能"是两回事。
      */
@@ -1443,10 +1521,10 @@ function onKeydown(e: KeyboardEvent): void {
     }
   } else if (e.key === 'Escape') {
     /*
-     * Markdown：先把查找条关掉（这是用户此刻最可能想 Escape 的东西）。
+     * 重排文档：先把查找条关掉（这是用户此刻最可能想 Escape 的东西）。
      * 焦点在查找框里时由输入框自己的 keydown 处理，走不到这里 —— 两条都不落空。
      */
-    if (isMd && mdViewerRef.value?.closeFindIfOpen()) return
+    if (isReflow && mdViewerRef.value?.closeFindIfOpen()) return
     if (docKind.value === 'pdf' && viewerRef.value?.closeFindIfOpen()) return
     // 退回阅读模式 —— 避免"工具还开着但忘了"导致误画
     tool.value = 'none'
@@ -1623,7 +1701,7 @@ onBeforeUnmount(() => {
       :doc-kind="docKind"
       :num-pages="docKind === 'pdf' ? (doc?.numPages ?? 0) : 0"
       :page="page"
-      :scale="docKind === 'markdown' ? mdScale : scale"
+      :scale="isReflowKind(docKind) ? mdScale : scale"
       :mode="mode"
       :spread-offset="spreadOffset"
       :tool="tool"
@@ -1723,7 +1801,7 @@ onBeforeUnmount(() => {
       <div v-else class="welcome">
         <div class="welcome-box">
           <h1>edge-pdf-lite</h1>
-          <p>把 PDF / Markdown 拖进来，或者点顶栏的文件夹图标 / 左侧「文件」面板添加。</p>
+          <p>把 PDF / Markdown / TXT / EPUB 拖进来，或者点顶栏的文件夹图标 / 左侧「文件」面板添加。</p>
           <div class="welcome-actions">
             <button class="btn primary" @click="fileInputRef?.click()">选择文件</button>
             <button v-if="canInstall" class="btn" @click="installApp">安装为应用</button>
@@ -1745,7 +1823,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 下面这些是覆盖层（position: fixed），留在 .app 下而不是侧边栏的 .main 里 -->
-    <div v-if="dragging" class="drop-hint">松手打开 PDF / Markdown</div>
+    <div v-if="dragging" class="drop-hint">松手打开文档（PDF / Markdown / TXT / EPUB / MOBI / AZW3 / AZW）</div>
     <div v-if="busy" class="overlay">{{ busyLabel }}</div>
     <div v-if="toast" class="toast">
       <span class="toast-msg">{{ toast }}</span>
@@ -1781,6 +1859,16 @@ onBeforeUnmount(() => {
       :file-path="currentSourcePath"
       @close="showConvertGuide = false"
       @toast="showToast"
+    />
+
+    <!-- Kindle 格式（MOBI / AZW3 / AZW）：不原生解析，引导用 Calibre 转成 EPUB 再回来读 -->
+    <MobiGuideDialog
+      v-if="mobiGuide"
+      :file-name="mobiGuide.name"
+      :file-path="mobiGuide.path"
+      @close="mobiGuide = null"
+      @toast="showToast"
+      @open-url="openExternalLink"
     />
   </div>
 </template>
